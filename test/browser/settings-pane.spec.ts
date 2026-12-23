@@ -39,7 +39,7 @@ test('the bar holds the queue, and nothing follows the Agents section at its foo
   expect(tail.end).toBe('all-agents');
 });
 
-test('the gear opens the settings pane with its three rows, and Escape, the x, the gear and Back each close it', async ({ page }) => {
+test('the gear opens the settings pane with its four rows, and Escape, the x, the gear and Back each close it', async ({ page }) => {
   await inbox.open(page);
   const gear = page.getByRole('button', { name: 'Settings', exact: true });
   await gear.click();
@@ -48,8 +48,8 @@ test('the gear opens the settings pane with its three rows, and Escape, the x, t
   expect(new URL(page.url()).hash).toBe('#settings');
   // The pane takes the card column.
   await expect(page.locator('.layout main .settings-pane')).toBeVisible();
-  for (const kicker of ['Sessions', 'Privacy', 'Security']) await expect(pane(page).getByText(kicker, { exact: true })).toBeVisible();
-  await expect(pane(page).locator('.setting-row')).toHaveCount(3);
+  for (const kicker of ['Sessions', 'Widgets, in this browser only', 'Privacy', 'Security']) await expect(pane(page).getByText(kicker, { exact: true })).toBeVisible();
+  await expect(pane(page).locator('.setting-row')).toHaveCount(4);
   const resume = pane(page).getByRole('combobox', { name: 'Start a session with no connection' });
   await expect(resume).toHaveValue('answer');
   await expect(pane(page).getByText('A spawner is a program on a machine that starts sessions there.')).toBeVisible();
@@ -179,7 +179,7 @@ test('a role=switch control is drawn as a switch, and a disabled one is dimmed',
 
 test('Escape closes the pane while a select has focus, in the pane or in the queue', async ({ page }) => {
   await inbox.open(page);
-  for (const select of [pane(page).locator('select'), page.locator('.queue .group-by select')]) {
+  for (const select of [pane(page).locator('select').first(), page.locator('.queue .group-by select')]) {
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
     await expect(pane(page)).toHaveCount(1);
     await select.focus();
@@ -203,7 +203,7 @@ test('the last settings row has no line under it', async ({ page }) => {
   await inbox.open(page);
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   const lines = await pane(page).locator('.setting-row').evaluateAll((rows) => rows.map((r) => getComputedStyle(r).borderBottomWidth));
-  expect(lines).toEqual(['1px', '1px', '0px']);
+  expect(lines).toEqual(['1px', '1px', '1px', '0px']);
 });
 
 test.describe('on a phone', () => {

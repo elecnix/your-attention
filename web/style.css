@@ -1025,3 +1025,62 @@
   .link-preview-line { color: var(--muted); }
   .link-preview-labels { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0; }
   .link-preview-labels span { border: 1px solid var(--line); border-radius: 999px; padding: 0 8px; }
+
+  /* A file diff (web/diff-view.js). Color never stands alone: a removed word is struck, an added one underlined, and each
+     line carries a sign. A file is a code block, so Copy and Wrap lines sit at its top right, over its header. */
+  .diff { margin: 12px 0; --diff-del: color-mix(in srgb, var(--bad) 9%, transparent); --diff-add: color-mix(in srgb, var(--ok) 9%, transparent); }
+  .diff-bar { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; font-size: calc(13px * var(--text-scale)); color: var(--muted); }
+  .diff-file { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .diff-file + .diff-file { margin-top: 10px; }
+  .diff-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-height: 38px; padding: 4px 76px 4px 6px; background: var(--bg); font-size: calc(13px * var(--text-scale)); }
+  .diff-fold { display: inline-flex; padding: 3px; border: 0; border-radius: 6px; background: none; color: var(--muted); cursor: pointer; }
+  .diff-fold svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .diff-fold[aria-expanded="true"] svg { transform: rotate(90deg); }
+  .diff-path { overflow-wrap: anywhere; min-width: 0; }
+  .diff-dir, .diff-status { color: var(--muted); }
+  .diff-status { border: 1px solid var(--line); border-radius: 6px; padding: 0 6px; font-size: calc(12px * var(--text-scale)); }
+  .diff-counts { white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .diff-counts .plus { color: var(--ok); }
+  .diff-counts .minus { color: var(--bad); }
+  /* Both halves are as wide as the wider label, so the underline moves by its own width. */
+  .diff-layout { position: relative; display: inline-grid; grid-template-columns: 1fr 1fr; margin-left: auto; padding: 0; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; background: none; color: var(--muted); font-size: calc(12px * var(--text-scale)); cursor: pointer; }
+  .diff-layout span { padding: 1px 8px 2px; text-align: center; transition: color .2s ease; }
+  .diff-layout span[data-on] { color: var(--ink); }
+  .diff-layout::after { content: ""; position: absolute; left: 0; bottom: 0; width: 50%; height: 2px; background: var(--accent); transition: transform .2s ease; }
+  .diff-layout[aria-checked="true"]::after { transform: translateX(100%); }
+  /* Like the Copy and Wrap lines buttons, it brightens with its block and keeps its border. Its labels are text, so it dims less. */
+  .diff-layout { opacity: .7; transition: opacity .15s ease; }
+  .diff-file:hover .diff-layout, .diff-layout:focus { opacity: 1; }
+  @media (prefers-reduced-motion: reduce) { .diff-layout, .diff-layout span, .diff-layout::after { transition: none; } }
+  .diff :is(.diff-fold, .diff-layout, .diff-gap, .diff-show):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .layout .diff-file pre { margin: 0; padding: 0; border: 0; border-top: 1px solid var(--line); border-radius: 0; background: none; overflow-x: auto; max-width: none; }
+  .layout .diff-file pre .diff-code { display: block; min-width: max-content; max-width: none; padding: 4px 0; overflow: visible; background: none; font-size: calc(13px * var(--text-scale)); line-height: 1.55; white-space: pre; tab-size: 4; }
+  .layout .diff-file[data-prose] pre .diff-code { font-size: calc(15px * var(--text-scale)); }
+  .diff-file[data-prose] pre .diff-code :is(.diff-text, .diff-text *) { font-family: var(--font-text) !important; letter-spacing: .02em !important; }
+  .layout .diff-file[data-wraps] pre .diff-code, [data-wrap-lines] .diff-file[data-overflowed] pre .diff-code { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+  [data-wrap-lines] .diff-file[data-overflowed] pre::before { content: none; }
+  .diff-row { display: grid; grid-template-columns: max-content minmax(0, 1fr); }
+  .diff-row::before { content: attr(data-gutter); position: sticky; left: 0; padding: 0 10px 0 8px; background: var(--panel); color: var(--muted); font-family: var(--font-code) !important; font-size: calc(12px * var(--text-scale)); line-height: calc(13px * 1.55 * var(--text-scale)); letter-spacing: normal; white-space: pre; user-select: none; }
+  .diff-file[data-prose] .diff-row::before { line-height: calc(15px * 1.55 * var(--text-scale)); }
+  .diff-text { padding-right: 10px; }
+  .diff-row.del, .diff-row.del::before { background-color: var(--diff-del); }
+  .diff-row.add, .diff-row.add::before { background-color: var(--diff-add); }
+  .diff-row:is(.del, .add)::before { background: linear-gradient(var(--tint), var(--tint)), var(--panel); }
+  .diff-row.del { --tint: var(--diff-del); }
+  .diff-row.add { --tint: var(--diff-add); }
+  .diff-row.del::before { color: var(--bad); }
+  .diff-row.add::before { color: var(--ok); }
+  .diff-row.edit::before { color: var(--ink); }
+  .diff-text :is(del, ins) { border-radius: 3px; padding: 1px 0; -webkit-box-decoration-break: clone; box-decoration-break: clone; text-decoration-thickness: 1px; }
+  .diff-text del { color: var(--bad); background: color-mix(in srgb, var(--bad) 18%, transparent); text-decoration-line: line-through; }
+  .diff-text ins { color: var(--ok); background: color-mix(in srgb, var(--ok) 20%, transparent); text-decoration-line: underline; text-underline-offset: 3px; }
+  .diff-text del + ins { margin-left: 2px; }
+  .diff-file[data-sides] pre .diff-code { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .diff-file[data-sides] :is(.diff-row, .diff-void)[style*="column: 2"] { border-left: 1px solid var(--line); }
+  .diff-void { background: repeating-linear-gradient(135deg, transparent 0 5px, color-mix(in srgb, var(--line) 60%, transparent) 5px 6px); }
+  .diff-gap { display: block; width: 100%; grid-column: 1 / -1; padding: 3px 10px; border: 0; background: color-mix(in srgb, var(--bg) 70%, transparent); color: var(--muted); font-family: var(--font-text) !important; font-size: calc(12px * var(--text-scale)); text-align: left; white-space: normal; }
+  button.diff-gap, .diff-show { cursor: pointer; }
+  button.diff-gap:hover { color: var(--ink); }
+  .diff-note { margin: 0; padding: 10px 12px; border-top: 1px solid var(--line); color: var(--muted); font-size: calc(14px * var(--text-scale)); }
+  .diff > .diff-note { border-top: 0; padding: 0 0 6px; }
+  .diff-show { padding: 0; border: 0; background: none; color: var(--accent); font-size: inherit; text-decoration: underline; }

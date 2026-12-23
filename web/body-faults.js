@@ -3,6 +3,8 @@
 // from its Renderer. So your own inbox and a page on the hosted inbox, which takes bodies unchecked, find the same faults.
 // This module reads no browser globals, so Node can load it.
 
+import { filesOf } from './diff.js';
+
 /** What keeps the page from drawing all of a body, one sentence each. Empty when the page draws it whole. */
 export function bodyFaults(body, parsed) {
   const { root, meta } = parsed;
@@ -23,21 +25,34 @@ export function bodyFaults(body, parsed) {
   return errors;
 }
 
-/** The pictures a body draws with `Image(alt, src, width?)`, as the parser reads them, wherever they sit in the tree. A
- * prop that is not a literal, such as a reference the parser could not resolve, reads as undefined. */
-export function bodyImages(parsed) {
+/** Each element of one component a body draws, wherever it sits in the tree, with its statement and its props. */
+function elementsOf(parsed, typeName) {
   const found = [];
   const walk = (node) => {
     if (Array.isArray(node)) { node.forEach(walk); return; }
     if (!node || typeof node !== 'object') return;
-    if (node.type === 'element' && node.typeName === 'Image') {
-      const p = node.props || {};
-      found.push({ statement: node.statementId || 'root', alt: p.alt, src: p.src, width: p.width });
-    }
+    if (node.type === 'element' && node.typeName === typeName) found.push({ statement: node.statementId || 'root', props: node.props || {} });
     Object.values(node.type === 'element' ? node.props || {} : node).forEach(walk);
   };
   walk(parsed.root);
   return found;
+}
+
+/** The pictures a body draws with `Image(alt, src, width?)`, as the parser reads them. A prop that is not a literal, such
+ * as a reference the parser could not resolve, reads as undefined. */
+export function bodyImages(parsed) {
+  return elementsOf(parsed, 'Image').map(({ statement, props: p }) => ({ statement, alt: p.alt, src: p.src, width: p.width }));
+}
+
+/** What keeps a FileDiff from drawing a diff, one sentence each. */
+export function diffFaults(parsed) {
+  return elementsOf(parsed, 'FileDiff').flatMap(({ statement, props }) => {
+    const p = Object.fromEntries(['file', 'before', 'after', 'patch'].map((k) => [k, typeof props[k] === 'string' ? props[k] : '']));
+    const at = `\`${statement}\``;
+    if (!p.patch.trim() && !p.before && !p.after) return [`${at}: this file diff has no text. Give the file's text in \`before\` and \`after\`, or the output of \`git diff\` in \`patch\`.`];
+    if (p.patch.trim() && (p.before || p.after)) return [`${at}: this file diff has both a \`patch\` and a \`before\` or \`after\` text, and the page draws one of them. Give the patch, or the two texts.`];
+    return filesOf(p) ? [] : [`${at}: the page cannot read \`patch\` as a unified diff. Give the output of \`git diff\` with its \`---\`, \`+++\` and \`@@\` lines, or the file's text in \`before\` and \`after\`.`];
+  });
 }
 
 /** What keeps an Image from drawing a picture, one sentence each. `files` gives every attachment of the card, by name and

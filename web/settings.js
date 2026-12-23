@@ -1,6 +1,8 @@
 // The settings pane, which takes the card column at #settings, and the top-bar icons that took the place of the queue's
 // foot: the gear that opens the pane, the passkeys panel and the tab lock.
-import { ICONS, h } from './env.js';
+import { ICONS, h, store } from './env.js';
+import { WIDGET_PREFERENCES } from './markdown.js';
+import { onPreference, preferenceValue, setPreference, staleKeys } from './preferences.js';
 import { BarDialog, WHAT_COUNTS } from './components.js';
 import { PasskeyForm } from './pin.js';
 
@@ -36,7 +38,7 @@ function SettingRow({ name, nameId, description, children }) {
   return h('div', { className: 'setting-row' },
     h('div', { className: 'setting-text' },
       h('div', { className: 'setting-name', id: nameId }, name),
-      h('p', { className: 'setting-desc' }, description)),
+      description && h('p', { className: 'setting-desc' }, description)),
     h('div', { className: 'setting-control' }, children));
 }
 
@@ -46,6 +48,21 @@ function usageNote(t) {
   if (t.alwaysOn) return `A hosted inbox always sends them. Once a day, it sends the operator of this service ${WHAT_COUNTS}. Never card text or answers.`;
   if (t.blocked) return `This inbox sends nothing: ${t.blocked}.`;
   return `Once a day, send the maintainers an anonymous report: ${WHAT_COUNTS}. Never card text or answers.`;
+}
+
+function PreferenceRow({ preference: p }) {
+  const value = React.useSyncExternalStore(onPreference, () => preferenceValue(store, p));
+  return h(SettingRow, { name: p.label, nameId: `setting-${p.name}` },
+    h('select', { value, 'aria-labelledby': `setting-${p.name}`, onChange: (e) => setPreference(store, p, e.target.value) },
+      p.values.map((v) => h('option', { key: v.id, value: v.id }, v.label))));
+}
+
+/** One row for each preference the page's own renderers declare. Opening the pane forgets the values of any that are gone. */
+export function WidgetPreferences({ preferences = WIDGET_PREFERENCES }) {
+  React.useEffect(() => { staleKeys(store.keys(), preferences).forEach((k) => store.del(k)); }, [preferences]);
+  return preferences.length > 0 && h(React.Fragment, null,
+    h('h3', { className: 'setting-kicker' }, 'Widgets, in this browser only'),
+    preferences.map((p) => h(PreferenceRow, { key: p.name, preference: p })));
 }
 
 /** The settings pane. `pinForm` is the PIN form when the person opened it from the PIN row, which then shows it in place
@@ -62,6 +79,7 @@ export function SettingsPane({ resume, onResume, telemetry: t, onTelemetry, pin,
         h('option', { value: 'answer' }, 'when you answer'),
         h('option', { value: 'command' }, 'only from Start this session'),
         h('option', { value: 'off' }, 'never'))),
+    h(WidgetPreferences),
     h('h3', { className: 'setting-kicker' }, 'Privacy'),
     h(SettingRow, { name: 'Usage counts', description: usageNote(t) },
       h('input', { type: 'checkbox', role: 'switch', className: 'setting-switch', 'aria-label': 'Send anonymous usage counts',

@@ -64,6 +64,8 @@ function feedback(el, ok) {
 /** The text of the block a Copy button belongs to. OpenUI draws the code in its own element, with no code tag around it. */
 function blockText(button) {
   const block = button.closest(BLOCK);
+  // A diff copies as a patch, which its drawn lines are not.
+  if (block && typeof block.copyText === 'string') return block.copyText;
   const code = block && (block.querySelector('pre code') || block.querySelector('.openui-code-block-syntax-highlighter'));
   return code ? code.textContent : '';
 }

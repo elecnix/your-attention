@@ -10,6 +10,7 @@ import { SESSION_LINK, codeBlock, renderInline, renderMarkdown } from './markdow
 import { highlightCode } from './highlight.js';
 import { copyText, installCopy } from './copy.js';
 import { installWrap } from './wrap.js';
+import { Diff } from './diff-view.js';
 import { groupCode, readSignIn } from './sign-in.js';
 import { imageSize, naturalSize, zoomSize, zoomedSvg } from './zoom.js';
 import { ANSWER_STAYS, outwardWords, CEILINGS, DEFAULT_CEILING, FEEDBACK_WORD, clock, DISMISS, accessCandidates, accessValue, candidateDetail, candidateGroups, candidateKey, revocableGrants, answerValues, APPROVAL_CHARS, approvalEdit, approvalPlace, sealedNowhere, secretFieldsOf, approvalResult, approvalValues, cardSource, changeSteps, describe, formValues, guidanceDiff, optionId, optionValue, ownCardId, parseSource, pushbackKey, questionRecommendations, recommendedOptions, wordDiff } from './answers.js';
@@ -420,6 +421,7 @@ const library = extendLibrary(openuiChatLibrary, {
   Image: BodyImage,
   CheckWithText,
   Mermaid: ({ props }) => h(Diagram, { source: String(props.source ?? '') }),
+  FileDiff: ({ props }) => h(Diff, Object.fromEntries(['file', 'before', 'after', 'patch'].map((k) => [k, String(props[k] ?? '')]))),
   SecretInput,
   SecretAccess,
   PrivilegedAction,
@@ -1586,6 +1588,7 @@ export function LinkedText({ text, byId, open, diagrams = true, files, lookup = 
     return h('a', { key, className: 'card-link', title: hover(o && o.title, preview), onClick: () => open(target.id) }, target.title, outcomeMarker(o));
   };
   const diagram = diagrams ? (source, key) => h(Diagram, { key, source }) : undefined;
+  const diff = diagrams ? (patch, key) => h(Diff, { key, patch }) : undefined;
   const fileLink = files ? (path, _label, key) => h(FileChip, { key, card: files, path }) : undefined;
   // A link to this inbox's own card address opens the card in place. A new tab would carry the cookie but not the
   // unlock, so a PIN-locked inbox would ask for the PIN there, and the person meant the card, not a tab.
@@ -1600,7 +1603,7 @@ export function LinkedText({ text, byId, open, diagrams = true, files, lookup = 
     const title = other ? leftOutHover(other, o) : hover(o && o.title, preview) || undefined;
     return h('a', { key, href, className: other && other.archivedAt ? 'cleared-link' : 'card-link', title, onClick: (e) => { e.preventDefault(); open(id); } }, label, outcomeMarker(o));
   };
-  return h('div', { className: 'card-text markdown' }, renderMarkdown(h, text, { cardLink, breaks: true, diagram, fileLink, link, headingShift: headings }));
+  return h('div', { className: 'card-text markdown' }, renderMarkdown(h, text, { cardLink, breaks: true, diagram, diff, fileLink, link, headingShift: headings }));
 }
 
 export const isImage = (t) => /^image\/(png|jpeg|gif|webp)$/.test(t);

@@ -128,7 +128,7 @@ test('a pinned agent heading keeps its send icon beside the name, with or withou
   expect(hovered).toBeCloseTo(still, 0);
 });
 
-test('Group by and the settings select share one style (AC9)', async ({ page }) => {
+test('Group by and the settings selects share one style (AC9)', async ({ page }) => {
   await inbox.agent.post({ agent: 's-one', title: 'A card', priority: 'now', tags: { topic: 'x' } });
   await inbox.open(page);
   // Each select takes the font of the row it sits in, so the two share its family and weight, and every box value.
@@ -138,9 +138,12 @@ test('Group by and the settings select share one style (AC9)', async ({ page }) 
   const shown = await groupBy.evaluate(look);
   expect(await groupBy.evaluate(inherits)).toBe(true);
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
-  const resume = page.locator('.settings-pane select');
-  expect(await resume.evaluate(look)).toEqual(shown);
-  expect(await resume.evaluate(inherits)).toBe(true);
+  const selects = page.locator('.settings-pane select');
+  await expect(selects).toHaveCount(2);
+  for (const select of await selects.all()) {
+    expect(await select.evaluate(look)).toEqual(shown);
+    expect(await select.evaluate(inherits)).toBe(true);
+  }
   expect(shown.radius).toBe('6px');
   expect(shown.height).toBe('26px');
 });

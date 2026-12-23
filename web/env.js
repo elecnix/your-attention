@@ -46,6 +46,7 @@ export const store = {
   get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } },
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
   del(k) { try { localStorage.removeItem(k); } catch {} },
+  keys() { try { return Object.keys(localStorage); } catch { return []; } },
 };
 export const api = (path, body, method = 'POST') => fetch(path, body === undefined ? {} : { method, headers: { 'content-type': 'application/json', 'x-your-attention': '1' }, body: J(body) });
 export const time = (t) => new Date(t).toLocaleTimeString();

@@ -5,10 +5,16 @@
 // A file: address on this machine becomes what the fileLink option returns, or code with its path. src/core/file-links.ts
 // finds the same addresses, since the inbox serves a file only when its card names it.
 // A herdr link, https://herdr.invalid/v1/..., is a session link: the page opens it in herdr.
+// With a diff option, a ```diff or ```patch block becomes what it returns.
 // With a diagram option, a ```mermaid block becomes what it returns. src/core/diagrams.ts finds the same blocks to check them.
 // A fenced block gets a Copy button, which web/copy.js handles, a Wrap lines button from
 // web/wrap.js when a line runs past its edge, and colors by its fence's language (web/highlight.js).
+import { DIFF_PREFERENCES } from './diff.js';
 import { fenceLanguage, highlightCode } from './highlight.js';
+import { registry } from './preferences.js';
+
+/** Every preference the page's own renderers declare, which the settings pane draws. */
+export const WIDGET_PREFERENCES = registry([DIFF_PREFERENCES]);
 
 export const MERMAID_FENCE = /^```\s*mermaid(\s|$)/i;
 export const SESSION_LINK = /^https:\/\/herdr\.invalid\/v1\//;
@@ -46,10 +52,13 @@ const icon = (h, cls, paths) => h('svg', { className: cls, viewBox: '0 0 24 24',
 
 /** A block of code with a Copy button at its top right. `preProps` go on the pre, such as a class. With `lang`, the
  * code takes the colors of that language where the page has them, and its text stays the same. */
+/** The Copy button of a block, which web/copy.js handles. */
+export const copyButton = (h) => h('button', { type: 'button', className: 'copy-button', 'aria-label': 'Copy', title: 'Copy' }, icon(h, 'copy-icon', COPY_ICON), icon(h, 'check-icon', CHECK_ICON));
+
 export function codeBlock(h, text, key, preProps = null, lang = undefined) {
   const colored = highlightCode(h, text, lang);
   return h('div', { key, className: 'code-block' },
-    h('button', { type: 'button', className: 'copy-button', 'aria-label': 'Copy', title: 'Copy' }, icon(h, 'copy-icon', COPY_ICON), icon(h, 'check-icon', CHECK_ICON)),
+    copyButton(h),
     h('pre', preProps, h('code', colored ? { 'data-language': lang } : null, colored ?? text)));
 }
 
@@ -205,6 +214,7 @@ export function renderMarkdown(h, src, opts = {}) {
       for (i++; i < lines.length && !/^```/.test(lines[i]); i++) code.push(lines[i]);
       i++;
       if (opts.diagram && MERMAID_FENCE.test(line)) blocks.push(opts.diagram(code.join('\n'), key()));
+      else if (opts.diff && /^(diff|patch)$/.test(fenceLanguage(line) ?? '')) blocks.push(opts.diff(code.join('\n'), key()));
       else blocks.push(codeBlock(h, code.join('\n'), key(), null, fenceLanguage(line)));
     } else if (/^#{1,6}\s/.test(line)) {
       const level = /^#+/.exec(line)[0].length;
