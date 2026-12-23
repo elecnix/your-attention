@@ -1736,10 +1736,22 @@ let pageGestureAt = -Infinity;
 if (typeof window !== 'undefined') {
   const gesture = (later = 0) => { pageGestureAt = Math.max(pageGestureAt, performance.now() + later); };
   gesture(LOAD_MS);
-  // Chromium activates on keydown, mousedown, pointerdown, and pointerup and touchend of a touch. keyup and click do not,
-  // and count here too, so that a browser that differs on them never passes the page's own gesture for the card's.
-  for (const type of ['keydown', 'keyup', 'mousedown', 'pointerdown', 'pointerup', 'click', 'touchend']) {
-    window.addEventListener(type, () => gesture(), { capture: true, passive: true });
+  // The page counts the events that grant it a user activation, as Chromium measures them: a keydown of any key but Escape
+  // and the modifiers, a mousedown of any button, a pointerdown of a mouse, and a pointerup of a touch or a pen. An event
+  // that grants none would only make the card's own answer wait: a keyup, a click, a mouse's pointerup, a wheel, a touch's
+  // pointerdown, and a touchend, which a swipe that scrolls sends after its pointercancel with no activation. A tap sends
+  // its pointerup, which this counts.
+  // A key that the measurement did not try counts, since a key that activates and is not counted would let the page's
+  // activation pass for the card's. A script's own event is not the person's, so only a trusted event counts.
+  const inert = new Set(['Escape', 'Shift', 'Control', 'Alt', 'Meta', 'CapsLock']);
+  const activates = {
+    keydown: (e) => !inert.has(e.key),
+    mousedown: () => true,
+    pointerdown: (e) => e.pointerType === 'mouse',
+    pointerup: (e) => e.pointerType !== 'mouse',
+  };
+  for (const [type, counts] of Object.entries(activates)) {
+    window.addEventListener(type, (e) => { if (e.isTrusted && counts(e)) gesture(); }, { capture: true, passive: true });
   }
   // The page's own load only. The browser leaves the window out of the path of an image's or a frame's load event, and the
   // test of the target says so here as well.

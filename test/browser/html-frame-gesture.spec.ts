@@ -218,6 +218,43 @@ test('sends an answer message at once after a click inside the card, when the pa
   expect(await page.evaluate(() => document.documentElement.dataset['held'] ?? 'no')).toBe('no');
 });
 
+test('sends an answer message at once after a click inside the card that follows Escape and Shift in the comment box', async ({ page }) => {
+  await page.addInitScript(() => {
+    if (window !== window.top) return;
+    new MutationObserver(() => { if (document.querySelector('.html-checking')) document.documentElement.dataset['held'] = 'yes'; })
+      .observe(document, { childList: true, subtree: true });
+  });
+  const html = "<button id=b onclick=\"yourAttention.answer({colour:'blue'},'')\">Blue</button>";
+  await inbox.agent.post({ id: 'escaped', agent: 's-gesture', title: 'Pick a colour', html, priority: 'now' });
+  await inbox.open(page);
+  const frame = await htmlCardFrame(page);
+  const box = page.locator('.html-answer textarea');
+  await box.fill('Blue.');
+  await afterLoad(page);
+  // Neither key grants a user activation in Chromium, so the page has none of its own to pass for the card's. A key that
+  // does, such as End, still holds the answer: the test of a typed comment shows it.
+  await box.press('Escape');
+  await box.press('Shift');
+  await frame.locator('#b').click();
+  await expect.poll(async () => (await inbox.state()).answers['escaped'], { timeout: 1_500 }).toEqual(expect.objectContaining({ values: { colour: 'blue' }, comment: 'Blue.' }));
+  expect(await page.evaluate(() => document.documentElement.dataset['held'] ?? 'no')).toBe('no');
+});
+
+test('holds an answer message from a click inside the card that follows a key the person pressed in the comment box', async ({ page }) => {
+  const html = "<button id=b onclick=\"yourAttention.answer({colour:'blue'},'')\">Blue</button>";
+  await inbox.agent.post({ id: 'keyed', agent: 's-gesture', title: 'Pick a colour', html, priority: 'now' });
+  await inbox.open(page);
+  const frame = await htmlCardFrame(page);
+  const box = page.locator('.html-answer textarea');
+  await box.fill('Blue.');
+  await afterLoad(page);
+  // End grants the page a user activation, so the card's answer waits until it ends.
+  await box.press('End');
+  await frame.locator('#b').click();
+  await expect(page.locator('.html-checking')).toHaveText(WAITING);
+  await expect.poll(async () => (await inbox.state()).answers['keyed'], { timeout: 10_000 }).toEqual(expect.objectContaining({ values: { colour: 'blue' }, comment: 'Blue.' }));
+});
+
 test('sends an answer message at once from a revised card, after the loads of its frame, an image and a PDF', async ({ page }) => {
   await inbox.agent.post({ id: 'reloaded', agent: 's-gesture', title: 'Pick a colour', html: '<p>First version</p>', priority: 'now' });
   await inbox.open(page);
@@ -389,5 +426,45 @@ test.describe('on a phone', () => {
     await afterLoad(page);
     await frame.locator('#b').tap();
     await expect.poll(async () => (await inbox.state()).answers['tapped']?.values, { timeout: 1_500 }).toEqual({ colour: 'blue' });
+  });
+
+  test('holds an answer message from a tap inside the card that follows a tap on the page', async ({ page }) => {
+    const html = "<button id=b onclick=\"yourAttention.answer({colour:'blue'},'')\" style=\"font-size:24px;padding:12px\">Blue</button>";
+    await inbox.agent.post({ id: 'page-tap', agent: 's-gesture', title: 'Pick a colour', html, priority: 'now' });
+    await inbox.open(page);
+    const frame = await htmlCardFrame(page);
+    await afterLoad(page);
+    // A tap grants the page a user activation, so the card's answer waits until it ends.
+    await page.locator('.html-answer textarea').tap();
+    await frame.locator('#b').tap();
+    await expect(page.locator('.html-checking')).toHaveText(WAITING);
+    await expect.poll(async () => (await inbox.state()).answers['page-tap']?.values, { timeout: 10_000 }).toEqual({ colour: 'blue' });
+  });
+
+  test('sends an answer message at once from a tap inside the card that follows a swipe that scrolls the page', async ({ page }) => {
+    await page.addInitScript(() => {
+      if (window !== window.top) return;
+      new MutationObserver(() => { if (document.querySelector('.html-checking')) document.documentElement.dataset['held'] = 'yes'; })
+        .observe(document, { childList: true, subtree: true });
+    });
+    const html = "<button id=b onclick=\"yourAttention.answer({colour:'blue'},'')\" style=\"font-size:24px;padding:12px\">Blue</button><div style='height:1500px'></div>";
+    await inbox.agent.post({ id: 'swiped', agent: 's-gesture', title: 'Pick a colour', html, priority: 'now' });
+    await inbox.open(page);
+    const frame = await htmlCardFrame(page);
+    const title = await centre(page.locator('h2', { hasText: 'Pick a colour' }));
+    await afterLoad(page);
+    // A swipe that scrolls grants no user activation, although the page sees its pointerdown.
+    const cdp = await page.context().newCDPSession(page);
+    const touch = (type: 'touchStart' | 'touchMove' | 'touchEnd', y: number) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x: title.x, y }] });
+    await touch('touchStart', title.y);
+    for (let d = 10; d <= 60; d += 10) await touch('touchMove', title.y - d);
+    // The finger rests before it lifts, and the tap comes a second later, so no fling of the scroll takes the tap. Both
+    // stay well inside the five seconds that a recorded gesture would hold the answer for.
+    await page.waitForTimeout(300);
+    await touch('touchEnd', title.y - 60);
+    await page.waitForTimeout(1_000);
+    await frame.locator('#b').tap();
+    await expect.poll(async () => (await inbox.state()).answers['swiped']?.values, { timeout: 1_500 }).toEqual({ colour: 'blue' });
+    expect(await page.evaluate(() => document.documentElement.dataset['held'] ?? 'no')).toBe('no');
   });
 });
