@@ -644,7 +644,7 @@ export async function classifierCheck(card: Card, cfg: ExampleConfig, run: RunCo
 
 interface PrVerdict { verdict: string; confidence_accept?: number; items?: { direction?: string; effect_label?: string; text?: string; action?: string | null }[] }
 
-/** Judges each pull request the card names, in `pullRequests` or in its pr tag, a few at once. `judged` keeps each verdict,
+/** Judges each pull request the card names, in `pullRequests` or in its pr tag, a few at once. `known` keeps each verdict,
  * so a second try of the check asks only about the pull requests that have none. A pull request the
  * command accepts adds nothing to the notice. The log keeps the verdict that weighs most against a merge. */
 export async function prVerdictCheck(card: Card, cfg: ExampleConfig, run: RunCommand = runCommand, signal?: AbortSignal, known = new Map<string, PrVerdict>()): Promise<CheckReport> {
