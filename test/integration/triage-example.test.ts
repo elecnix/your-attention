@@ -32,7 +32,7 @@ async function startAgent(vale: string[]): Promise<void> {
   await until(() => output.includes('connected to'), 20_000, () => `the agent never connected: ${output}`);
 }
 async function stopAgent(): Promise<void> {
-  if (!running || running.exitCode !== null) return;
+  if (!running || running.exitCode !== null || running.signalCode !== null) return;
   running.kill('SIGTERM');
   await once(running, 'exit');
 }

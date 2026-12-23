@@ -353,8 +353,8 @@ export function triageNote(card) {
   const t = card.triage;
   if (!t || t.state !== 'passed') return undefined;
   const reason = String(t.reason || '');
-  const part = /[^.]*\bfailed to run, so [^.]*\./.exec(reason);
-  if (part) return part[0].trim();
+  const parts = reason.match(/[^.]*\bfailed to run, so [^.]*\./g);
+  if (parts) return parts.join('').trim();
   return /did not answer|failed/.test(reason) ? `Triage did not check this card: ${reason}` : undefined;
 }
 

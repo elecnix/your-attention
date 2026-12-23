@@ -113,6 +113,8 @@ describe('the note above a card triage did not check in full', () => {
     const mark = 'Vale and Card classifier failed to run, so triage checked this card without them.';
     assert.equal(note(`Every check that ran passed the card. ${mark}`), mark);
     assert.equal(note(`Passed after 3 returns, the most triage makes, with its findings as advice. ${mark}`), mark);
+    const each = 'Vale failed to run, so the card went on without it. Links failed to run, so the card went on without it.';
+    assert.equal(note(`Passed. ${each}`), each, 'an extension that writes one sentence per check has them all shown');
   });
 
   it('is absent on a card every check read, and on one that did not pass', () => {
