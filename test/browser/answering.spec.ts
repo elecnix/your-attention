@@ -274,7 +274,10 @@ test('an HTML card stays hidden until the owner allows it, then answers from its
   expect(await page.locator('iframe.html-card').getAttribute('srcdoc')).toContain("default-src 'none'");
   const frame = await htmlCardFrame(page);
   await frame.locator('#b').click();
-  await expect.poll(async () => (await inbox.state()).answers['html']?.values).toEqual({ colour: 'blue' });
+  // A click inside the card within five seconds of one on the page waits for the page's own activation to end.
+  await expect(page.locator('.html-checking')).toHaveText('Waiting for your click to finish, so an agent cannot answer as you.');
+  await expect.poll(async () => (await inbox.state()).answers['html']?.values, { timeout: 10_000 }).toEqual({ colour: 'blue' });
+  await expect(page.locator('.html-checking')).toHaveCount(0);
 });
 
 test('a link in an HTML card opens in a new tab', async ({ page, context }) => {
@@ -329,7 +332,7 @@ test('an HTML card ends with the page comment box: Send answer collects the fram
   await page.locator('.q', { hasText: 'Second HTML card' }).click();
   await page.locator('.html-answer textarea').fill('Sent from inside.');
   await (await htmlCardFrame(page)).locator('#own').click();
-  await expect.poll(() => heard.events.filter((e) => e.type === 'answer').length).toBe(2);
+  await expect.poll(() => heard.events.filter((e) => e.type === 'answer').length, { timeout: 10_000 }).toBe(2);
   const second = heard.events.filter((e) => e.type === 'answer')[1];
   expect(second?.type === 'answer' && [second.answer.values, second.answer.comment]).toEqual([{ size: 'small' }, 'Sent from inside.']);
 });
