@@ -25,7 +25,9 @@ import { renderMarkdown } from '../../web/markdown.js';
 import type { Ruling } from '../../src/extensions/card-hook.ts';
 import { cardPullRequests, prAddress, prRef, readPullRequestStatus, requiredFailing, reviewRequired, runningChecks } from '../../src/extensions/pull-request-status.ts';
 import { logRuling, type LoggedCheck, type RulingLine } from './log.ts';
-import { TriageState } from './state.ts';
+import { limiter } from '../../src/extensions/card-hook.ts';
+import type { Outage } from './outage.ts';
+import { BYPASS_TAG, TriageState } from './state.ts';
 
 export const VALE_INI = path.join(import.meta.dirname, 'vale', '.vale.ini');
 export const CARD_PROMPT = path.join(import.meta.dirname, 'card-prompt.md');
@@ -74,6 +76,8 @@ export interface PrVerdictConfig {
   /** The verdicts that pass the card. Any other verdict blocks it or gives advice, by the policy's threshold. */
   acceptVerdicts: string[];
   timeoutMs: number;
+  /** How many of these commands run at once, over every card. The others wait, and their timeout starts when they do. */
+  concurrency?: number;
 }
 
 export interface PrStatusConfig {
@@ -168,8 +172,8 @@ export const DEFAULTS: ExampleConfig = {
   logFile: path.join(os.homedir(), '.local', 'state', 'your-attention', 'triage.jsonl'),
 };
 /** The tag an agent sets, to the code a return notice gave it, to let one urgent card skip triage. */
-export const BYPASS_TAG = 'triage-bypass';
-const PR_VERDICT_DEFAULTS = { acceptVerdicts: ['ACCEPT'], timeoutMs: 300_000 };
+export { BYPASS_TAG };
+const PR_VERDICT_DEFAULTS = { acceptVerdicts: ['ACCEPT'], timeoutMs: 300_000, concurrency: 4 };
 
 export function defaultConfigPath(): string {
   return process.env['YOUR_ATTENTION_TRIAGE_EXAMPLE_CONFIG'] ?? path.join(os.homedir(), '.config', 'your-attention', 'triage-example.json');
@@ -261,6 +265,7 @@ export function loadConfig(file = defaultConfigPath(), log: (line: string) => vo
       command: strings('prVerdict.command', pr['command']),
       acceptVerdicts: pr['acceptVerdicts'] === undefined ? PR_VERDICT_DEFAULTS.acceptVerdicts : strings('prVerdict.acceptVerdicts', pr['acceptVerdicts']),
       timeoutMs: pr['timeoutMs'] === undefined ? PR_VERDICT_DEFAULTS.timeoutMs : ms('prVerdict.timeoutMs', pr['timeoutMs']),
+      concurrency: pr['concurrency'] === undefined ? PR_VERDICT_DEFAULTS.concurrency : typeof pr['concurrency'] === 'number' && Number.isInteger(pr['concurrency']) && pr['concurrency'] > 0 ? pr['concurrency'] : bad('prVerdict.concurrency must be a positive whole number'),
     };
   }
   // PR status is on unless the config turns it off, since it needs nothing but the gh on the machine.
@@ -382,7 +387,9 @@ export function cardText(card: Card): string {
 export interface CommandResult { code: number | null; stdout: string; stderr: string }
 export type RunCommand = (argv: string[], input: string, timeoutMs: number, signal?: AbortSignal) => Promise<CommandResult>;
 
-const STOPPED = 'stopped because the agent is shutting down';
+const STOPPED = 'stopped because triage ended this check';
+/** Why a signal stopped a command: the words its abort gave, or that the check ended. */
+const stopReason = (signal: AbortSignal | undefined): string => typeof signal?.reason === 'string' ? signal.reason : STOPPED;
 /** The most output the agent keeps from one stream of a command. A command that prints more is stopped, so a runaway
  * command can't fill the agent's memory. A classifier's or a PR-verdict command's answer is a few kilobytes. */
 export const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
@@ -395,7 +402,7 @@ export const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 export const runCommand: RunCommand = (argv, input, timeoutMs, signal) => new Promise((resolve, reject) => {
   const [program, ...args] = argv;
   if (!program) { reject(new Error('the command is empty')); return; }
-  if (signal?.aborted) { reject(new Error(STOPPED)); return; }
+  if (signal?.aborted) { reject(new Error(stopReason(signal))); return; }
   const groups = process.platform !== 'win32';
   const child = spawn(program, args, { stdio: ['pipe', 'pipe', 'pipe'], detached: groups });
   const out = { stdout: '', stderr: '' };
@@ -413,7 +420,7 @@ export const runCommand: RunCommand = (argv, input, timeoutMs, signal) => new Pr
     done();
     reject(new Error(why));
   };
-  const onAbort = (): void => stop(STOPPED);
+  const onAbort = (): void => stop(stopReason(signal));
   const timer = setTimeout(() => stop(`took longer than ${timeoutMs} ms`), timeoutMs);
   const done = (): void => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); };
   signal?.addEventListener('abort', onAbort, { once: true });
@@ -432,6 +439,49 @@ export const runCommand: RunCommand = (argv, input, timeoutMs, signal) => new Pr
   child.stdin.end(input);
 });
 
+/** The PR-verdict commands of one agent: at most `limit` at once, and one run for every check that asks for the same
+ * pull request while it is queued or running. Nothing outlives the run, so a later check gets a fresh verdict. */
+class SharedRuns {
+  private readonly slot: ReturnType<typeof limiter>;
+  private readonly runs = new Map<string, { stop: AbortController; waiting: number; result: Promise<CommandResult> }>();
+  constructor(limit: number) { this.slot = limiter(limit); }
+
+  /** The result of a command, with every check that waits for it. A check whose signal aborts stops waiting, and the
+   * last one to leave stops the command. */
+  run(run: RunCommand, argv: string[], timeoutMs: number, signal?: AbortSignal): Promise<CommandResult> {
+    if (signal?.aborted) return Promise.reject(new Error(stopReason(signal)));
+    const key = JSON.stringify([argv, timeoutMs]);
+    let entry = this.runs.get(key);
+    if (!entry) {
+      const stop = new AbortController();
+      const result = this.slot(() => stop.signal.aborted ? Promise.reject(new Error(stopReason(stop.signal))) : run(argv, '', timeoutMs, stop.signal));
+      const started = entry = { stop, waiting: 0, result };
+      this.runs.set(key, started);
+      const forget = (): void => { if (this.runs.get(key) === started) this.runs.delete(key); };
+      result.then(forget, forget);
+    }
+    const mine = entry;
+    mine.waiting++;
+    return new Promise((resolve, reject) => {
+      const leave = (): void => {
+        reject(new Error(stopReason(signal)));
+        if (--mine.waiting > 0) return;
+        if (this.runs.get(key) === mine) this.runs.delete(key);
+        mine.stop.abort(signal?.reason);
+      };
+      signal?.addEventListener('abort', leave, { once: true });
+      mine.result.then(resolve, reject).finally(() => signal?.removeEventListener('abort', leave));
+    });
+  }
+}
+
+/** One set of shared runs per config, which an agent loads once. */
+const sharedRuns = new WeakMap<ExampleConfig, SharedRuns>();
+function runsOf(cfg: ExampleConfig): SharedRuns {
+  let runs = sharedRuns.get(cfg);
+  if (!runs) sharedRuns.set(cfg, runs = new SharedRuns(cfg.prVerdict?.concurrency ?? PR_VERDICT_DEFAULTS.concurrency));
+  return runs;
+}
 
 /** Run one command and read its output. Anything that goes wrong becomes a reason the check could not run. A command
  * whose exit code carries its verdict, as a PR-verdict tool's often does, sets `anyExit`: its output decides. */
@@ -462,11 +512,13 @@ export type CheckName = 'Vale' | 'Card classifier' | 'PR verdict' | 'PR status' 
 /** Findings of one check at one level, as lines of the notice. */
 export interface Section { check: CheckName; level: 'block' | 'advise'; lines: string[] }
 
-/** What one check found, or why it could not run. `detail` keeps the check's own output for the eval. */
+/** What one check found, or why it has nothing to say. `failed` is set when it should have run and could not, in whole or
+ * for one of its pull requests: a check that is off, or that a card gives nothing to read, has only `skipped`. `detail` keeps the check's own output for the eval. */
 export interface CheckReport {
   check: CheckName;
   sections: Section[];
   skipped?: string;
+  failed?: string;
   detail?: {
     vale?: { rule: string; severity: string }[];
     classifier?: { verdict: string; rationale: string; questions: string[] };
@@ -533,7 +585,7 @@ export async function valeCheck(card: Card, cfg: ExampleConfig, run: RunCommand 
       && typeof (a as ValeAlert).Line === 'number' && typeof (a as ValeAlert).Check === 'string' && typeof (a as ValeAlert).Message === 'string' && typeof (a as ValeAlert).Severity === 'string';
     return all.every(isAlert) ? all : undefined;
   }, run, signal);
-  if ('skipped' in found) return { check: 'Vale', sections: [], skipped: found.skipped };
+  if ('skipped' in found) return { check: 'Vale', sections: [], skipped: found.skipped, failed: found.skipped };
   // An option label is the person's answer, so it speaks in the person's voice, and "I" is right there.
   const alerts = found.filter((a) => !(a.Check === 'Cards.FirstPerson' && / label$/.test(fieldAt(a.Line))));
   const lines = doc.split('\n');
@@ -572,7 +624,7 @@ export async function classifierCheck(card: Card, cfg: ExampleConfig, run: RunCo
   const first = await classify(promptFile(CARD_PROMPT, cfg.reader), CARD_QUESTION);
   if ('skipped' in first) {
     const classifierShadow = await second;
-    return { check: 'Card classifier', sections: [], skipped: first.skipped, ...(classifierShadow ? { detail: { classifierShadow } } : {}) };
+    return { check: 'Card classifier', sections: [], skipped: first.skipped, failed: first.skipped, ...(classifierShadow ? { detail: { classifierShadow } } : {}) };
   }
   // The card prompt begins its rationale with the kind it found. Its verdict stands for an information card. A decision
   // card goes to the decision prompt, and when that one cannot answer, the first answer is still a judgment of the card.
@@ -592,37 +644,46 @@ export async function classifierCheck(card: Card, cfg: ExampleConfig, run: RunCo
 
 interface PrVerdict { verdict: string; confidence_accept?: number; items?: { direction?: string; effect_label?: string; text?: string; action?: string | null }[] }
 
-/** Judges each pull request the card names, in `pullRequests` or in its pr tag, all at once. A pull request the
+/** Judges each pull request the card names, in `pullRequests` or in its pr tag, a few at once. `judged` keeps each verdict,
+ * so a second try of the check asks only about the pull requests that have none. A pull request the
  * command accepts adds nothing to the notice. The log keeps the verdict that weighs most against a merge. */
-export async function prVerdictCheck(card: Card, cfg: ExampleConfig, run: RunCommand = runCommand, signal?: AbortSignal): Promise<CheckReport> {
+export async function prVerdictCheck(card: Card, cfg: ExampleConfig, run: RunCommand = runCommand, signal?: AbortSignal, known = new Map<string, PrVerdict>()): Promise<CheckReport> {
   if (!cfg.prVerdict) return { check: 'PR verdict', sections: [], skipped: 'PR verdict is off: the local config names no command' };
   const prs = cardPullRequests(card, { tag: true });
   if (!prs.length) return { check: 'PR verdict', sections: [], skipped: 'PR verdict did not run: the card names no pull request' };
   const { command, acceptVerdicts, timeoutMs } = cfg.prVerdict;
-  const answers = await Promise.all(prs.map(async (pr) => ({ pr: prRef(pr), result: await ask('PR verdict', [...command, prAddress(pr), '--json'], '', timeoutMs, 'any', (out) => {
-    const v = JSON.parse(out) as PrVerdict;
-    if (typeof v.verdict !== 'string') return undefined;
-    if (v.confidence_accept !== undefined && typeof v.confidence_accept !== 'number') return undefined;
-    if (v.items !== undefined && !(Array.isArray(v.items) && v.items.every((i) => typeof i === 'object' && i !== null))) return undefined;
-    return v;
-  }, run, signal) })));
+  const shared: RunCommand = (argv, _input, ms, ends) => runsOf(cfg).run(run, argv, ms, ends);
+  const answers = await Promise.all(prs.map(async (pr) => {
+    const ref = prRef(pr);
+    const result = known.get(ref) ?? await ask('PR verdict', [...command, prAddress(pr), '--json'], '', timeoutMs, 'any', (out) => {
+      const v = JSON.parse(out) as PrVerdict;
+      if (typeof v.verdict !== 'string') return undefined;
+      if (v.confidence_accept !== undefined && typeof v.confidence_accept !== 'number') return undefined;
+      if (v.items !== undefined && !(Array.isArray(v.items) && v.items.every((i) => typeof i === 'object' && i !== null))) return undefined;
+      return v;
+    }, shared, signal);
+    if (!('skipped' in result)) known.set(ref, result);
+    return { pr: ref, result };
+  }));
   const judged = answers.flatMap(({ pr, result }) => ('skipped' in result ? [] : [{ pr, result }]));
   const skipped = answers.flatMap(({ result }) => ('skipped' in result ? [result.skipped] : []));
   // A command that answered for no pull request found nothing, and the check says why.
-  if (!judged.length) return { check: 'PR verdict', sections: [], skipped: skipped[0]! };
+  if (!judged.length) return { check: 'PR verdict', sections: [], skipped: skipped[0]!, failed: skipped[0]! };
+  // Some pull requests got a verdict and others none: the findings count, and the report still says what is missing.
+  const missing = skipped.length ? { skipped: skipped[0]!, failed: skipped[0]! } : {};
   const against = judged.filter(({ result }) => !acceptVerdicts.includes(result.verdict));
   // An unknown confidence weighs most, then the lowest one.
   const weight = (c: number | undefined): number => c ?? -1;
   const worst = [...(against.length ? against : judged)].sort((a, b) => weight(a.result.confidence_accept) - weight(b.result.confidence_accept))[0]!;
   const confidence = worst.result.confidence_accept;
   const detail = { prVerdict: { pr: worst.pr, verdict: worst.result.verdict, ...(confidence === undefined ? {} : { confidence }) } };
-  if (!against.length) return { check: 'PR verdict', sections: [], detail };
+  if (!against.length) return { check: 'PR verdict', sections: [], detail, ...missing };
   const level: Level = against.some(({ result }) => result.confidence_accept === undefined || result.confidence_accept < cfg.policy.prVerdictBlockBelow) ? 'block' : 'advise';
   const lines = against.flatMap(({ pr, result }) => [
     `The PR-verdict command answered ${result.verdict} for ${pr}, not ${acceptVerdicts.join(' or ')}. Its confidence that the pull request merges as it stands is ${result.confidence_accept === undefined ? 'unknown' : `${Math.round(result.confidence_accept * 100)} in 100`}.`,
     ...(result.items ?? []).filter((i) => i.direction === 'toward_pushback').map((i) => `- ${i.action ?? i.text ?? ''}${i.effect_label ? ` (${i.effect_label})` : ''}`),
   ]);
-  return { check: 'PR verdict', sections: section('PR verdict', ...mergeLevel(card, level, lines)), detail };
+  return { check: 'PR verdict', sections: section('PR verdict', ...mergeLevel(card, level, lines)), detail, ...missing };
 }
 
 /** What the status tag of a card about one pull request gets wrong. Triage sees a conflict, a failing required check, a
@@ -704,7 +765,7 @@ export async function prStatusCheck(card: Card, cfg: ExampleConfig, run: RunComm
   return {
     check,
     sections: mergeSections([...section(check, ...mergeLevel(card, cfg.policy.prStatusBroken, blocking)), ...section(check, cfg.policy.prStatusRunning, waiting), ...section(check, cfg.policy.prReviewWidgetMissing, unasked), ...section(check, cfg.policy.prStatusTagWrong, statusTagFindings(card, cfg.prStatus.statusTag, prs.map(prRef), seen.length === prs.length, blocking.length + waiting.length + seen.reduce((n, s) => n + s.changesRequested.length, 0) > 0)), ...section(check, cfg.policy.prStatusChangesRequested, advice)]),
-    ...(unread.length ? { skipped: `PR status ${unread.join('; ')}` } : {}),
+    ...(unread.length ? { skipped: `PR status ${unread.join('; ')}`, failed: `PR status ${unread[0]}` } : {}),
     ...(seen.length ? { detail } : {}),
   };
 }
@@ -1165,21 +1226,46 @@ export function layoutCheck(card: Card, cfg: ExampleConfig, pushedBack = (card.p
   return { check: 'Layout', sections: [...section('Layout', cfg.policy.topicsApartFromQuestions, lines), ...section('Layout', cfg.policy.answersTriageInCard, answers), ...section('Layout', cfg.policy.titleTooLong, headline), ...section('Layout', cfg.policy.codeLineTooLong, code)] };
 }
 
-/** Run all six checks at once. A check that cannot run, or that throws, reports why and finds nothing, and the
- * others keep their findings. The Links and Layout checks run no command, so they always have their findings: one message lists
- * them beside what vale, the classifier, the PR-verdict command and the PR status check found. */
-export async function runChecks(card: Card, cfg: ExampleConfig, run: RunCommand = runCommand, signal?: AbortSignal, pushedBack?: boolean): Promise<CheckReport[]> {
-  const guard = (check: CheckName, report: Promise<CheckReport>): Promise<CheckReport> =>
-    report.catch((e: Error) => ({ check, sections: [], skipped: `${check} failed (${e.message})` }));
+/** When a check that could not run may run again: the pauses between its tries, none by default, and the moment by which
+ * it has to be over. `once` names the checks that get one try, because they failed on the cards before this one. */
+export interface Retries { pausesMs: number[]; until: number; once: (check: CheckName) => boolean }
+
+/** Run all six checks at once. A check that cannot run, or that throws, runs again after each pause of `retries` that
+ * leaves it time, then reports why and finds nothing, and the others keep their findings. The Links and Layout checks run
+ * no command, so they always have their findings: one message lists them beside what vale, the classifier, the PR-verdict
+ * command and the PR status check found. */
+export async function runChecks(card: Card, cfg: ExampleConfig, run: RunCommand = runCommand, signal?: AbortSignal, pushedBack?: boolean, retries?: Retries): Promise<CheckReport[]> {
+  // The thunk keeps a throw inside the guard, as well as a rejection.
+  const guard = async (check: CheckName, start: () => CheckReport | Promise<CheckReport>): Promise<CheckReport> => {
+    const attempt = async (): Promise<CheckReport> => {
+      try {
+        return await start();
+      } catch (e) {
+        const why = `${check} failed (${(e as Error).message})`;
+        return { check, sections: [], skipped: why, failed: why };
+      }
+    };
+    let report = await attempt();
+    for (const pause of retries && !retries.once(check) ? retries.pausesMs : []) {
+      if (report.failed === undefined || signal?.aborted || Date.now() + pause >= retries!.until) break;
+      await new Promise<void>((r) => {
+        const end = (): void => { clearTimeout(timer); signal?.removeEventListener('abort', end); r(); };
+        const timer = setTimeout(end, pause);
+        signal?.addEventListener('abort', end, { once: true });
+      });
+      if (signal?.aborted) break;
+      report = await attempt();
+    }
+    return report;
+  };
+  const known = new Map<string, PrVerdict>();
   return Promise.all([
-    guard('Vale', valeCheck(card, cfg, run, signal)),
-    guard('Card classifier', classifierCheck(card, cfg, run, signal)),
-    guard('PR verdict', prVerdictCheck(card, cfg, run, signal)),
-    guard('PR status', prStatusCheck(card, cfg, run, signal)),
-    // The Links check runs no command, so it answers before the guard could see a promise: the thunk keeps a throw
-    // inside the guard, as it is for the checks above.
-    guard('Links', (async () => linksCheck(card, cfg))()),
-    guard('Layout', (async () => layoutCheck(card, cfg, pushedBack))()),
+    guard('Vale', () => valeCheck(card, cfg, run, signal)),
+    guard('Card classifier', () => classifierCheck(card, cfg, run, signal)),
+    guard('PR verdict', () => prVerdictCheck(card, cfg, run, signal, known)),
+    guard('PR status', () => prStatusCheck(card, cfg, run, signal)),
+    guard('Links', () => linksCheck(card, cfg)),
+    guard('Layout', () => layoutCheck(card, cfg, pushedBack)),
   ]);
 }
 
@@ -1206,9 +1292,35 @@ function fit(head: string, body: string, tail: string, max = 3900): string {
   return [head, cut, tail].filter(Boolean).join('\n\n');
 }
 
-export interface CheckOptions { signal?: AbortSignal; run?: RunCommand; state?: TriageState }
+export interface CheckOptions {
+  /** Aborts when no ruling is wanted anymore: the agent stops, a newer call for the card came, or its deadline passed. */
+  signal?: AbortSignal;
+  run?: RunCommand;
+  state?: TriageState;
+  /** When the inbox stops waiting for the ruling. With it, a check that cannot run gets more tries, and a check still
+   * running shortly before it gives up, so the other checks' findings reach the inbox in time. */
+  deadline?: number;
+  retryPausesMs?: number[];
+  /** Tells the person that a check fails on card after card. */
+  reportOutage?: (outage: Outage) => Promise<void>;
+}
 
-/** Check a card and decide: return it with every finding, pass it with advice, or pass it. */
+/** The pauses before a check that could not run runs again. */
+const RETRY_PAUSES_MS = [2_000, 10_000, 30_000];
+/** The most time the agent keeps before the deadline to send its ruling. */
+const RULING_MS = 5_000;
+
+/** The sentence a card that went through carries for the checks that did not run on it. The page and the terminal client
+ * read "failed to run" in it, and show it above the card. */
+function notRunMark(reports: CheckReport[]): string {
+  const names = reports.filter((r) => r.failed !== undefined).map((r) => r.check);
+  if (!names.length) return '';
+  const list = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0];
+  return `${list} failed to run, so triage checked this card without ${names.length > 1 ? 'them' : 'it'}.`;
+}
+
+/** Check a card and decide: return it with every finding, pass it with advice, or pass it. Rejects when `signal` aborts
+ * while the checks run, since commands that were cut short say nothing about the card. */
 export async function checkCard(card: Card, cfg: ExampleConfig, log: (...a: unknown[]) => void, opts: CheckOptions = {}): Promise<Ruling> {
   const state = opts.state ?? new TriageState(undefined);
   // A state file it cannot write leaves the verdict alone, and the log says why the counts live in memory.
@@ -1249,7 +1361,14 @@ export async function checkCard(card: Card, cfg: ExampleConfig, log: (...a: unkn
   const checksStarted = Date.now();
   // A card posted again after a return is a new card, and the state knows the chain it continues.
   const pushedBack = (card.pushback?.length ?? 0) > 0 || state.returns(state.chainOf(card)) > 0;
-  const reports = await runChecks(card, cfg, opts.run ?? runCommand, opts.signal, pushedBack);
+  // Checks give up shortly before the deadline, for a reason the log can show.
+  const near = new AbortController();
+  const until = opts.deadline === undefined ? undefined : opts.deadline - Math.min(RULING_MS, Math.max(0, opts.deadline - checksStarted) / 10);
+  const timer = until === undefined ? undefined : setTimeout(() => near.abort('stopped because the deadline of the card is near'), Math.max(0, until - checksStarted));
+  const ends = opts.signal ? AbortSignal.any([opts.signal, near.signal]) : near.signal;
+  const retries = until === undefined ? undefined : { pausesMs: opts.retryPausesMs ?? RETRY_PAUSES_MS, until, once: (check: CheckName) => state.isFailing(check) };
+  const reports = await runChecks(card, cfg, opts.run ?? runCommand, ends, pushedBack, retries).finally(() => clearTimeout(timer));
+  if (opts.signal?.aborted) throw new Error('the check was stopped before it could rule on the card');
   checksMs = Date.now() - checksStarted;
   checks = reports.map((r) => ({
     name: r.check,
@@ -1257,7 +1376,24 @@ export async function checkCard(card: Card, cfg: ExampleConfig, log: (...a: unkn
     ...(r.skipped !== undefined ? { skipped: r.skipped } : {}),
     ...(r.detail !== undefined ? { detail: r.detail } : {}),
   }));
-  for (const r of reports) if (r.skipped) log(card.id, `${r.skipped}, so this check found nothing.`);
+  for (const r of reports) {
+    if (r.skipped) log(card.id, `${r.skipped}, so ${r.failed === undefined ? 'this check found nothing' : 'this check did not run in full'}.`);
+    if (r.failed === undefined) {
+      // A check that is off, or that this card gives nothing to read, says nothing about whether it works.
+      if (!r.skipped) state.checkWorked(r.check);
+      continue;
+    }
+    const cards = state.checkFailed(r.check, r.failed, card.id);
+    if (cards === undefined) continue;
+    log(card.id, `${r.check} failed the same way on ${cards} cards in a row`);
+    // The card's ruling does not wait for the report.
+    void opts.reportOutage?.({ check: r.check, reason: r.failed, cards }).catch((e: Error) => {
+      state.outageUnreported(r.check);
+      log(card.id, `could not report that ${r.check} fails (${e.message}), so the next card reports it`);
+    });
+  }
+  logWriteError();
+  const mark = notRunMark(reports);
   const chain = state.chainOf(card);
   // The first notice asks the agent to fix everything in one revision, so it has to hold everything. The classifier
   // is a model and can raise on a second reading what it let pass on the first. Such a late finding is advice: it
@@ -1269,8 +1405,7 @@ export async function checkCard(card: Card, cfg: ExampleConfig, log: (...a: unkn
   const sections = reports.flatMap((r) => r.sections).map((s): Section => (late && s.check === 'Card classifier' ? { ...s, level: 'advise' } : s));
   if (late) note = [note, 'The card classifier raised only findings that its last return did not have, so they are advice.'].filter(Boolean).join(' ');
   const blocking = sections.some((s) => s.level === 'block');
-  if (opts.signal?.aborted) return answer({ verdict: 'pass', reason: 'The triage agent stopped, so the card went through.' });
-  if (!sections.length) return answer({ verdict: 'pass', reason: note || 'Every check that ran passed the card.' });
+  if (!sections.length) return answer({ verdict: 'pass', reason: [note || 'Every check that ran passed the card.', mark].filter(Boolean).join(' ') });
   if (blocking && state.returns(chain) < cfg.maxReturns) {
     const { returns, code: next } = state.recordReturn(chain, card, cited);
     logWriteError();
@@ -1285,5 +1420,5 @@ export async function checkCard(card: Card, cfg: ExampleConfig, log: (...a: unkn
   }
   const advice = fit('Triage let this card through to the person, with this advice for it and the next cards:', sectionsText(sections, 'advise'), '');
   const reason = blocking ? `Passed after ${state.returns(chain)} returns, the most triage makes, with its findings as advice.` : 'Passed with advice for the agent.';
-  return answer({ verdict: 'pass', reason: [note, reason].filter(Boolean).join(' '), advice });
+  return answer({ verdict: 'pass', reason: [note, reason, mark].filter(Boolean).join(' '), advice });
 }

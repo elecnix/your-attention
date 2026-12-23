@@ -7,7 +7,7 @@ import { BarTipButton, PasskeysLink, SettingsPane } from './settings.js';
 import { clearPasted, installPaste, pastedImages } from './paste-images.js';
 import { ImageZoomHost, StartLine, OneTimeCodesLink, Approvals, AgentMessageDialog, AgentPin, AgentSendIcon, CardHeader, CardProse, GrantRevoke, CodeSignIn, Attachments, BroadcastForm, CardView, ClosedCard, DevicesLink, DrawFaults, drawFaultsOf, HtmlCard, LinkedText, NotifyToggle, openSession, openSessionLink, PhoneLink, PinMove, SecretHoldings, TagPin, UsageNotice, AllAgents, ForwardDialog, MAX_FORWARD_NOTE, answerValues, approvalValues, forgetComment, forgetDrafts, holdsSealedField, unsentComment, forgetSecrets, refusePrivileged, sealSecrets, secretFieldsOf, useTelemetry, describe, hasCommentField, formValues, presenceOf, recommendedOptions, waitingAnswer } from './components.js';
 import { CardMarks, PresencePill } from './card-marks.js';
-import { after, agentName, beside, broomTip, buildQueue, closedIcon, closedTip, drawnCards, searchCount, groupByFits, handedOver, handledOutcome, messageMark, movePin, notifies, outboxMark, reassignments, samePin, BROOM_STATES, SECTION_ID, withMoves } from './queue.js';
+import { after, agentName, beside, broomTip, buildQueue, closedIcon, closedTip, drawnCards, searchCount, groupByFits, handedOver, handledOutcome, messageMark, movePin, notifies, outboxMark, reassignments, samePin, BROOM_STATES, SECTION_ID, triageNote, withMoves } from './queue.js';
 import { knownIds, sweepKey } from './notices.js';
 import { sweepNotices } from './push.js';
 import { TemplatesLink } from './saved-view.js';
@@ -1284,7 +1284,7 @@ export function App() {
       !current.archivedAt && h(StartLine, { key: `start:${current.id}`, card: current, start: detail.start, presence: state.presence[current.agent], answer: a }),
       // The inbox refused the answer this card sent, and the card came back with what the person typed.
       answerErrors[current.id] && h('div', { className: 'note warn', role: 'alert' }, `Your answer did not reach the inbox: ${answerErrors[current.id]}. What you typed is still on the card.`),
-      current.triage && current.triage.state === 'passed' && /did not answer|failed/.test(current.triage.reason || '') && h('div', { className: 'note' }, `Triage did not check this card: ${current.triage.reason}`),
+      triageNote(current) && h('div', { className: 'note' }, triageNote(current)),
       current.triage && ['held', 'returned'].includes(current.triage.state) && h('div', { className: 'note warn' },
         `${current.triage.by || 'An extension'} ${current.triage.state === 'held' ? 'held this card' : 'sent this card back'}: ${current.triage.reason || 'no reason given'}`,
         current.triage.state === 'held' && h('button', { className: 'btn', style: { marginLeft: 8 }, onClick: () => api(`${BASE}v1/cards/${current.id}/release`, {}) }, 'Release')),

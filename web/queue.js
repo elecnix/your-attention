@@ -347,6 +347,17 @@ export function triageState(card) {
 }
 
 /** The queue for GET /v1/state, grouped by nothing, priority, agent or tag:<key>./** The queue for GET /v1/state, grouped by nothing, priority, agent or tag:<key>. `pins` lists the pins, oldest first: a tag pin as [key, value], an agent pin as {agent}. `collapsed` holds the ids of the groups the person muted, each the group's kind and value. */
+/** The note above a card that went through without every check: the checks that did not run, or that none did. Nothing
+ * when the checks all ran, and when the card did not pass, since its own note says why. */
+export function triageNote(card) {
+  const t = card.triage;
+  if (!t || t.state !== 'passed') return undefined;
+  const reason = String(t.reason || '');
+  const part = /[^.]*\bfailed to run, so [^.]*\./.exec(reason);
+  if (part) return part[0].trim();
+  return /did not answer|failed/.test(reason) ? `Triage did not check this card: ${reason}` : undefined;
+}
+
 /** Two pins are the same pin when they name the same tag and value, or the same agent. */
 export const samePin = (a, b) => (Array.isArray(a) && Array.isArray(b) ? a[0] === b[0] && a[1] === b[1] : !Array.isArray(a) && !Array.isArray(b) && a.agent === b.agent);
 

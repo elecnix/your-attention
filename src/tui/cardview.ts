@@ -7,7 +7,7 @@
 import { FEEDBACK_WORD, accessValue, answerValues, cardSource, isFilled, changeSteps, describe, formValues, guidanceDiff, optionId, optionValue, questionRecommendations, recommendedOptions, sealedNowhere, offersForward, offersHandOver } from '../../web/answers.js';
 import { cardAge } from '../../web/age.js';
 import { startLine } from '../../web/start-line.js';
-import { CLOSED_LABEL, STATE_LABEL, agentName, attribution, pickerName, presenceOf, reassignments, waitingAnswer, type InboxState, type Queue } from '../../web/queue.js';
+import { CLOSED_LABEL, STATE_LABEL, agentName, attribution, pickerName, presenceOf, reassignments, triageNote, waitingAnswer, type InboxState, type Queue } from '../../web/queue.js';
 import { bodyFields } from '../core/sealed.ts';
 import type { CardSummary } from '../core/summary.ts';
 import type { Answer, Attachment, Card, CardReplace, Presence, SecretInfo, StartView, ReleaseChange } from '../core/types.ts';
@@ -336,7 +336,8 @@ export class CardView {
     }
 
     const tr = card.triage;
-    if (tr && tr.state === 'passed' && /did not answer|failed/.test(tr.reason ?? '')) doc.para([{ text: `Note: Triage did not check this card: ${sanitize(tr.reason ?? '')}`, style: st.dim }]);
+    const unchecked = triageNote(card);
+    if (unchecked) doc.para([{ text: `Note: ${sanitize(unchecked)}`, style: st.dim }]);
     if (tr && (tr.state === 'held' || tr.state === 'returned')) {
       const spans: Span[] = [{ text: `Warning: ${sanitize(tr.by ?? 'An extension')} ${tr.state === 'held' ? 'held this card' : 'sent this card back'}: ${sanitize(tr.reason ?? 'no reason given')} `, style: st.warn }];
       if (tr.state === 'held') { spans.push(button('meta:release', 'Release', () => this.host.act(this, { kind: 'api', path: `/v1/cards/${encodeURIComponent(card.id)}/release` }))); stopLine(['meta:release'], spans); } else doc.para(spans);

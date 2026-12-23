@@ -61,3 +61,8 @@ test('the badge says how long a return took', async ({ page }) => {
   const { title } = await badgeOf(page, { id: 'tooltip-return', agent: 's-tooltip-return', title: 'Swap the queue for a stack?', text: 'The queue holds a card twice.' }, 'return', 'Say what you recommend.');
   expect(title).toMatch(/^Triaged by triage-tooltip-return in \d+ s: it sent this card back to its agent \(Say what you recommend\)\nClick to open the triage history$/);
 });
+
+test('the card names a check that did not run, and says no more than that', async ({ page }) => {
+  await badgeOf(page, { id: 'tooltip-partial', agent: 's-tooltip-partial', title: 'Rotate the export key?', text: 'The export key is a year old.' }, 'pass', 'Every check that ran passed the card. Vale failed to run, so triage checked this card without it.');
+  await expect(page.locator('.focus-card .note', { hasText: 'Vale' })).toHaveText('Vale failed to run, so triage checked this card without it.');
+});

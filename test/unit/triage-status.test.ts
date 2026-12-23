@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { waitText } from '../../src/core/hooks.ts';
-import { spanText, triageState } from '../../web/queue.js';
+import { spanText, triageNote, triageState } from '../../web/queue.js';
 
 const card = (triage?: unknown) => ({ id: 'c1', agent: 's1', kind: 'ask', title: 'q', priority: 'soon', deliver: 'stream', version: 1, createdAt: 1, updatedAt: 1, replies: [], ...(triage === undefined ? {} : { triage }) });
 
@@ -97,5 +97,27 @@ describe('a span of time', () => {
     for (const ms of [0, 999, 1_000, 30_000, 59_499, 59_500, 60_000, 65_000, 310_000, 600_000, 3_599_000, 3_600_000, 3_661_000]) {
       assert.equal(spanText(ms), waitText(ms), `${ms} ms`);
     }
+  });
+});
+
+describe('the note above a card triage did not check in full', () => {
+  const note = (reason: string, state = 'passed') => triageNote(card({ state, by: 'triage-example', reason, at: 1 }) as never);
+
+  it('says that nothing checked a card whose run timed out or failed', () => {
+    for (const reason of ['triage-example did not answer within 30 s, so the card went through.', 'triage failed (judge answered 401), so the card went through.']) {
+      assert.equal(note(reason), `Triage did not check this card: ${reason}`);
+    }
+  });
+
+  it('names only the checks that did not run when the others did', () => {
+    const mark = 'Vale and Card classifier failed to run, so triage checked this card without them.';
+    assert.equal(note(`Every check that ran passed the card. ${mark}`), mark);
+    assert.equal(note(`Passed after 3 returns, the most triage makes, with its findings as advice. ${mark}`), mark);
+  });
+
+  it('is absent on a card every check read, and on one that did not pass', () => {
+    assert.equal(note('Every check that ran passed the card.'), undefined);
+    assert.equal(note('The deploy failed to run.', 'returned'), undefined);
+    assert.equal(triageNote(card() as never), undefined);
   });
 });

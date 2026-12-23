@@ -211,16 +211,13 @@ describe('the example triage agent fails open', () => {
 });
 
 describe('the example triage agent stops', () => {
-  it('kills a running command when the agent stops, and passes the card without waiting for the timeout', async () => {
+  it('kills a running command when the agent stops, and gives no ruling', async () => {
     const stop = new AbortController();
     const classifier = stub('classifier', 'setTimeout(() => {}, 30_000);');
-    const { log, lines } = logger();
     const started = Date.now();
     setTimeout(() => stop.abort(), 200);
-    const ruling = await checkCard(card, config({ classifier: classifier.argv, classifierTimeoutMs: 30_000 }), log, { signal: stop.signal });
-    assert.equal(ruling.verdict, 'pass');
+    await assert.rejects(checkCard(card, config({ classifier: classifier.argv, classifierTimeoutMs: 30_000 }), logger().log, { signal: stop.signal }), /was stopped before it could rule/);
     assert.ok(Date.now() - started < 10_000, `took ${Date.now() - started} ms`);
-    assert.match(lines.join('\n'), /classifier stopped because the agent is shutting down/);
   });
 });
 
@@ -643,7 +640,7 @@ describe('the example triage agent reads its local config', () => {
     const file = path.join(dir, 'triage-example.json');
     fs.writeFileSync(file, JSON.stringify({ prVerdict: { command: ['/opt/verdict', 'predict'] } }));
     const cfg = loadConfig(file);
-    assert.deepEqual(cfg.prVerdict, { command: ['/opt/verdict', 'predict'], acceptVerdicts: ['ACCEPT'], timeoutMs: 300_000 });
+    assert.deepEqual(cfg.prVerdict, { command: ['/opt/verdict', 'predict'], acceptVerdicts: ['ACCEPT'], timeoutMs: 300_000, concurrency: 4 });
   });
 
   it('screens new cards only by default, and takes screen: "open" to include the open cards', () => {
