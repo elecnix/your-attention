@@ -5,11 +5,9 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { describe, it } from 'node:test';
 import { asksToMerge, BYPASS_TAG, CARD_PROMPT, CARD_QUESTION, DECISION_PROMPT, DECISION_QUESTION, DEFAULT_READER, promptFile, hookTimeoutMs, cardProse, cardText, checkCard, DEFAULTS, layoutCheck, linksCheck, loadConfig, runChecks, runCommand, type ExampleConfig, type RunCommand } from '../../examples/triage-agent/checks.ts';
 import { TriageState } from '../../examples/triage-agent/state.ts';
-import { runCardHook } from '../../src/extensions/card-hook.ts';
 import type { Card } from '../../src/core/types.ts';
 
 const card: Card = {
@@ -1740,111 +1738,6 @@ describe('the example vale config', () => {
     const ruling = await checkCard({ ...card, title: 'I think we should retry the export', text: 'TODO: explain the the failure.' }, { ...DEFAULTS, classifier: [missing], logFile: path.join(dir, `vale-real-${n++}.jsonl`) }, logger().log);
     assert.equal(ruling.verdict, 'return');
     for (const part of ['Cards.FirstPerson', 'Cards.Placeholders', 'Cards.Repetition']) assert.ok(ruling.reason.includes(part), part);
-  });
-});
-
-describe('the card.created hook runner', () => {
-  it('skips a frame it cannot read, logs it, and still answers the next card on the same stream', async () => {
-    const good = `data: ${JSON.stringify({ type: 'hook', version: 1, id: 'h5', hook: 'card.created', card, deadline: Date.now() + 60_000, person: { pages: 0, visible: false, activeAt: null } })}\n\n`;
-    const stop = new AbortController();
-    const lines: string[] = [];
-    let streams = 0;
-    const verdicts: string[] = [];
-    const fetcher = (async (url: string | URL) => {
-      const route = new URL(String(url)).pathname;
-      if (route === '/v1/extensions/stream') {
-        streams++;
-        return new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode(`data: x\n\ndata: null\n\n${good}`)); } }));
-      }
-      verdicts.push(route);
-      stop.abort();
-      return Response.json({ ok: true });
-    }) as typeof fetch;
-    await runCardHook({ url: 'http://inbox.test', token: 't', name: 'triage-example', fetcher, log: (...a) => lines.push(a.join(' ')) }, async () => ({ verdict: 'pass', reason: 'ok' }), stop.signal);
-    assert.deepEqual(verdicts, ['/v1/hooks/h5']);
-    assert.equal(streams, 1);
-    assert.match(lines.join('\n'), /skipped a frame it could not read/);
-  });
-
-  it('lets the process exit when it stops, even while a check that ignores the stop still runs', () => {
-    const script = path.join(dir, 'hook-exit.ts');
-    // A file URL, since an ESM import of a Windows drive path fails.
-    const hook = pathToFileURL(path.resolve(import.meta.dirname, '../../src/extensions/card-hook.ts')).href;
-    fs.writeFileSync(script, `
-import { runCardHook } from ${JSON.stringify(hook)};
-const event = 'data: ' + JSON.stringify({ type: 'hook', version: 1, id: 'h1', hook: 'card.created', card: ${JSON.stringify(card)}, deadline: Date.now() + 60_000, person: { pages: 0, visible: false, activeAt: null } }) + '\\n\\n';
-const stop = new AbortController();
-const fetcher = (async () => new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode(event)); } }))) as typeof fetch;
-setTimeout(() => stop.abort(), 200);
-await runCardHook({ url: 'http://inbox.test', token: 't', name: 'triage-example', fetcher, log: () => {} }, () => new Promise(() => {}), stop.signal);
-`);
-    const started = Date.now();
-    execFileSync(process.execPath, ['--disable-warning=ExperimentalWarning', script], { timeout: 20_000 });
-    assert.ok(Date.now() - started < 10_000, `the process took ${Date.now() - started} ms to exit, waiting on the card's 60 s deadline`);
-  });
-
-  it('logs a verdict the inbox refuses as failed', async () => {
-    const event = `data: ${JSON.stringify({ type: 'hook', version: 1, id: 'h9', hook: 'card.created', card, deadline: Date.now() + 60_000, person: { pages: 0, visible: false, activeAt: null } })}\n\n`;
-    const stop = new AbortController();
-    const lines: string[] = [];
-    const fetcher = (async (url: string | URL) => {
-      if (new URL(String(url)).pathname === '/v1/extensions/stream') return new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode(event)); } }));
-      setTimeout(() => stop.abort(), 50);
-      return Response.json({ error: 'The hook call is over.' }, { status: 409 });
-    }) as typeof fetch;
-    await runCardHook({ url: 'http://inbox.test', token: 't', name: 'triage-example', fetcher, log: (...a) => lines.push(a.join(' ')) }, async () => ({ verdict: 'pass', reason: 'ok' }), stop.signal);
-    await new Promise((r) => setTimeout(r, 100));
-    assert.match(lines.join('\n'), /verdict failed: .*409/);
-  });
-
-  it('sends the check\'s verdict for each card, and checks a card again when the check throws', async () => {
-    const event = (id: string, of: string): string => `data: ${JSON.stringify({ type: 'hook', version: 1, id, hook: 'card.created', card: { ...card, id: of }, deadline: Date.now() + 60_000, person: { pages: 0, visible: false, activeAt: null } })}\n\n`;
-    const verdicts: { route: string; body: unknown }[] = [];
-    const stop = new AbortController();
-    const fetcher = (async (url: string | URL, init?: RequestInit) => {
-      const route = new URL(String(url)).pathname;
-      if (route === '/v1/extensions/stream') {
-        assert.match(String(url), /name=triage-example/);
-        return new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode(event('h1', 'c1') + event('h2', 'c2'))); } }));
-      }
-      verdicts.push({ route, body: JSON.parse(String(init?.body)) });
-      if (verdicts.length === 2) stop.abort();
-      return Response.json({ ok: true });
-    }) as typeof fetch;
-    let calls = 0;
-    await runCardHook({ url: 'http://inbox.test', token: 't', name: 'triage-example', retryMs: 5, fetcher, log: () => {} }, async () => {
-      if (++calls === 2) throw new Error('boom');
-      return { verdict: 'return', reason: 'No goal.' };
-    }, stop.signal);
-    assert.deepEqual(verdicts.find((v) => v.route === '/v1/hooks/h1')?.body, { verdict: 'return', reason: 'No goal.' });
-    assert.deepEqual(verdicts.find((v) => v.route === '/v1/hooks/h2')?.body, { verdict: 'return', reason: 'No goal.' });
-    assert.equal(calls, 3);
-  });
-
-  it('frees the slot of a check that never settles at its card\'s deadline, tells the check to stop, and skips a card that waited past its own', async () => {
-    const event = (id: string, inMs: number): string => `data: ${JSON.stringify({ type: 'hook', version: 1, id, hook: 'card.created', card: { ...card, id }, deadline: Date.now() + inMs, person: { pages: 0, visible: false, activeAt: null } })}\n\n`;
-    const verdicts: { route: string; body: { verdict: string; reason: string } }[] = [];
-    const stop = new AbortController();
-    const fetcher = (async (url: string | URL, init?: RequestInit) => {
-      const route = new URL(String(url)).pathname;
-      if (route === '/v1/extensions/stream') return new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode(event('hung', 200) + event('queued', 100) + event('next', 60_000))); } }));
-      verdicts.push({ route, body: JSON.parse(String(init?.body)) });
-      setTimeout(() => stop.abort(), 300);
-      return Response.json({ ok: true });
-    }) as typeof fetch;
-    let told = false;
-    const checked: string[] = [];
-    await runCardHook({ url: 'http://inbox.test', token: 't', name: 'triage-example', fetcher, concurrency: 1, log: () => {} }, (ev, _call, signal) => {
-      checked.push(ev.card.id);
-      if (ev.card.id !== 'hung') return Promise.resolve({ verdict: 'return', reason: 'No goal.' });
-      signal.addEventListener('abort', () => { told = true; });
-      return new Promise(() => {});
-    }, stop.signal);
-    const by = Object.fromEntries(verdicts.map((v) => [v.route.split('/').pop(), v.body]));
-    assert.deepEqual(Object.keys(by), ['next'], 'a card out of time gets no verdict, so the policy of the inbox decides it');
-    assert.equal(by['next']!.verdict, 'return');
-    assert.deepEqual(checked, ['hung', 'next'], 'the card that waited past its deadline never reached the check');
-    assert.ok(told, 'the hung check heard that its card ran out of time');
   });
 });
 

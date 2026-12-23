@@ -2,6 +2,11 @@
 // replaces it, when the stream drops, when the extension stops and when the check throws. None of these may answer
 // `pass` for a card nothing checked.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { describe, it } from 'node:test';
 import { runCardHook, type CardCheck, type Ruling } from '../../src/extensions/card-hook.ts';
 
@@ -14,8 +19,9 @@ const until = async (what: string, ok: () => boolean): Promise<void> => {
   assert.fail(`never happened: ${what}`);
 };
 
-/** An inbox with one stream at a time: `send` writes a frame, `drop` ends the connection, and `verdicts` keeps each answer. */
-function stand(check: CardCheck, opts: { concurrency?: number } = {}) {
+/** An inbox with one stream at a time: `send` writes a frame, `drop` ends the connection, and `verdicts` keeps each answer,
+ * which `refuse` makes the inbox turn down. */
+function stand(check: CardCheck, { refuse = false, ...opts }: { concurrency?: number; refuse?: boolean } = {}) {
   const verdicts: { id: string; body: Ruling }[] = [];
   const lines: string[] = [];
   const stop = new AbortController();
@@ -28,7 +34,7 @@ function stand(check: CardCheck, opts: { concurrency?: number } = {}) {
       return new Response(new ReadableStream<Uint8Array>({ start(c) { stream = c; } }));
     }
     verdicts.push({ id: route.split('/').pop()!, body: JSON.parse(String(init?.body)) as Ruling });
-    return Response.json({ ok: true });
+    return refuse ? Response.json({ error: 'The hook call is over.' }, { status: 409 }) : Response.json({ ok: true });
   }) as typeof fetch;
   const done = runCardHook({ url: 'http://inbox.test', token: 't', name: 'gate', retryMs: 5, fetcher, log: (...a) => lines.push(a.join(' ')), ...opts }, check, stop.signal);
   return {
@@ -160,5 +166,61 @@ describe('a check that cannot decide', () => {
     assert.equal(tries['d'], 1);
     assert.deepEqual(s.verdicts.map((v) => v.id), ['h-d']);
     assert.match(s.verdicts[0]!.body.reason, /^gate failed \(boom\), so the card went through\.$/);
+  });
+});
+
+describe('the card.created hook runner', () => {
+  it('skips a frame it cannot read, logs it, and still answers the next card on the same stream', async () => {
+    const s = stand(async () => good);
+    await s.connected();
+    s.send(`data: x\n\ndata: null\n\n${frame('h1')}`);
+    await until('a verdict', () => s.verdicts.length > 0);
+    await s.end();
+    assert.deepEqual(s.verdicts, [{ id: 'h1', body: good }]);
+    assert.match(s.lines.join('\n'), /skipped a frame it could not read/);
+  });
+
+  it('lets the process exit when it stops, even while a check that ignores the stop still runs', () => {
+    const script = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ya-card-hook-')), 'hook-exit.ts');
+    // A file URL, since an ESM import of a Windows drive path fails.
+    const hook = pathToFileURL(path.resolve(import.meta.dirname, '../../src/extensions/card-hook.ts')).href;
+    fs.writeFileSync(script, `
+import { runCardHook } from ${JSON.stringify(hook)};
+const event = 'data: ' + JSON.stringify({ type: 'hook', version: 1, id: 'h1', hook: 'card.created', card: ${JSON.stringify(card)}, deadline: Date.now() + 60_000, person: { pages: 0, visible: false, activeAt: null } }) + '\\n\\n';
+const stop = new AbortController();
+const fetcher = (async () => new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode(event)); } }))) as typeof fetch;
+setTimeout(() => stop.abort(), 200);
+await runCardHook({ url: 'http://inbox.test', token: 't', name: 'triage-example', fetcher, log: () => {} }, () => new Promise(() => {}), stop.signal);
+`);
+    const started = Date.now();
+    execFileSync(process.execPath, ['--disable-warning=ExperimentalWarning', script], { timeout: 20_000 });
+    assert.ok(Date.now() - started < 10_000, `the process took ${Date.now() - started} ms to exit, waiting on the card's 60 s deadline`);
+  });
+
+  it('logs a verdict the inbox refuses as failed', async () => {
+    const s = stand(async () => good, { refuse: true });
+    await s.connected();
+    s.send(frame('h1'));
+    await until('the log line', () => s.lines.some((l) => /verdict failed: .*409/.test(l)));
+    await s.end();
+  });
+
+  it('frees the slot of a check that never settles at its card\'s deadline, tells the check to stop, and skips a card that waited past its own', async () => {
+    let told = false;
+    const checked: string[] = [];
+    const s = stand((ev, _call, signal) => {
+      checked.push(ev.card.id);
+      if (ev.card.id !== 'hung') return Promise.resolve(good);
+      signal.addEventListener('abort', () => { told = true; });
+      return new Promise(() => {});
+    }, { concurrency: 1 });
+    await s.connected();
+    s.send(frame('hung', { inMs: 200, card: { id: 'hung' } }) + frame('queued', { inMs: 100, card: { id: 'queued' } }) + frame('next', { card: { id: 'next' } }));
+    await until('a verdict', () => s.verdicts.length > 0);
+    await wait(50);
+    await s.end();
+    assert.deepEqual(s.verdicts, [{ id: 'next', body: good }], 'a card out of time gets no verdict, so the policy of the inbox decides it');
+    assert.deepEqual(checked, ['hung', 'next'], 'the card that waited past its deadline never reached the check');
+    assert.ok(told, 'the hung check heard that its card ran out of time');
   });
 });
