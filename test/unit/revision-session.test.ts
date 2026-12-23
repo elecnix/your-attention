@@ -1,6 +1,6 @@
 // A revision names the session it revises for. Every agent on one machine shares a credential, so the credential
 // stays the boundary, and the session check only catches a wrong id: a call that names another session than the
-// card's gets 409, with both names, so the caller sees which card it hit. SPEC.md#revising-a-card holds the rule.
+// card's gets 409, with both names, so the caller sees which card it hit. SPEC.md#a-card-the-person-hands-over holds the rule.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { createHandler } from '../../src/core/http.ts';

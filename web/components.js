@@ -276,7 +276,9 @@ export const hasCommentField = (card) => new RegExp(`^(${COMMENT_STATEMENTS.join
 function MarkdownFormControl(args) {
   const before = React.useContext(BeforeComment);
   const control = PlainFormControl({ ...args, props: { ...args.props, label: h(React.Fragment, null, renderInline(h, args.props.label)) } });
-  return before && COMMENT_STATEMENTS.includes(args.statementId) ? h(React.Fragment, null, before, control) : control;
+  // The comment control keeps its place in the tree whether or not something stands before it, so a notice that appears
+  // while the person types does not remount the field and take its focus.
+  return COMMENT_STATEMENTS.includes(args.statementId) ? h(React.Fragment, null, before, control) : control;
 }
 // The option a card recommends shows a Recommended tag, and the card's recommendation, below its description.
 // CardView gives the recommended option values by field name: the `choice` field the page builds from the options, with
@@ -484,7 +486,9 @@ export function CardView({ draftKey, card, onAction, recommendationText, beforeC
 }
 
 function CardBody({ draftKey, response, broken, onAction }) {
-  const [initialState] = React.useState(() => store.get(draftKey) || undefined);
+  // A revision moves the draft key to the new version. The person's form at an earlier version is still theirs, so a
+  // page that opens the card after the revision, or after a reload, starts from the newest one.
+  const [initialState] = React.useState(() => store.get(draftKey) || earlierDraft(draftKey) || undefined);
   const actionRef = React.useRef(onAction);
   actionRef.current = onAction;
   // A button sends only its own form's state. A card can hold several forms, so the answer takes all of them.
@@ -573,6 +577,15 @@ function useDrafts() {
   const [, redraw] = React.useState(0);
   React.useEffect(() => { const f = () => redraw((n) => n + 1); draftWatchers.add(f); return () => { draftWatchers.delete(f); }; }, []);
 }
+/** The newest form draft of the card that `draftKey` names, from a version before that key's. */
+function earlierDraft(draftKey) {
+  const at = draftKey.lastIndexOf(':');
+  const id = draftKey.slice('draft:'.length, at);
+  const version = Number(draftKey.slice(at + 1));
+  const versions = draftKeys(id).map((k) => Number(k.slice(`draft:${id}:`.length))).filter((v) => Number.isInteger(v) && v < version);
+  return versions.length ? store.get(`draft:${id}:${Math.max(...versions)}`) : null;
+}
+
 const draftKeys = (id) => {
   try { return Object.keys(localStorage).filter((k) => k.startsWith(`draft:${id}:`)); } catch { return []; }
 };
