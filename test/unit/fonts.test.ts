@@ -94,7 +94,7 @@ describe('the code font', () => {
   it('joins no characters, so -> and != stay as typed', () => {
     const rule = css.split('}').find((r) => /^\s*code, code \*,/m.test(r))!;
     for (const want of ['font-family: var(--font-code) !important', 'letter-spacing: normal !important', 'font-variant-ligatures: none !important', 'font-feature-settings: "liga" 0, "calt" 0 !important']) assert.ok(rule.includes(want), want);
-    const others = css.split('\n').filter((l) => /font-family: var\(--font-code\)|\/[\d.]+ var\(--font-code\)/.test(l) && !/^\s*(--|font-family)/.test(l)).map((l) => /^\s*([^{]+?)\s*\{/.exec(l)?.[1]);
-    assert.deepEqual(others, [], 'each code element belongs in the one rule that sets the font');
+    const setters = css.split('}').filter((r) => /(?<![\w-])font(-family)?:[^;]*var\(--font-code\)/.test(r));
+    assert.deepEqual(setters, [rule], 'each code element belongs in the one rule that sets the font');
   });
 });
