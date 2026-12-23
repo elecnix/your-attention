@@ -147,10 +147,11 @@ function sealedActing(card: Card): string[] {
   return [...sealedFields(card), ...(card.privileged ?? []), ...(card.otp ?? [])];
 }
 
-/** Whether an answer gives `field` a value that acts. An empty field and a decline act on nothing. */
+/** Whether an answer gives `field` a value that acts. An empty field and a decline act on nothing: an approval left
+ * off, a code declined, a secret declined. */
 function acting(values: Record<string, unknown> | undefined, field: string): boolean {
   const v = values && Object.hasOwn(values, field) ? values[field] : undefined;
-  return v !== undefined && v !== null && v !== '' && v !== 'decline' && !isDecline(v);
+  return v !== undefined && v !== null && v !== '' && v !== false && v !== 'decline' && !isDecline(v);
 }
 
 /** Refuse, before anything acts, a sealed value, a grant or a command that answers a version the card has left. The
@@ -3691,8 +3692,7 @@ export class Inbox {
     if (!Number.isInteger(version) || version < 1 || version > posted.version) throw new InboxError(400, `version must be a version the card had, from 1 to ${posted.version}`);
     // An answer to a field that acts says which version the person read, so it never acts on a card they did not see.
     if (input.version === undefined || input.version === null) {
-      const acts = this.capabilities.flatMap((c) => c.fields(posted)).find((f) => Object.hasOwn(input.values ?? {}, f))
-        ?? sealedActing(posted).find((f) => acting(input.values, f));
+      const acts = [...this.capabilities.flatMap((c) => c.fields(posted)), ...sealedActing(posted)].find((f) => acting(input.values, f));
       if (acts) throw new InboxError(400, `version is required with ${acts}: send the version of the card the person read`);
     }
     refuseStale(posted, input.values, version);

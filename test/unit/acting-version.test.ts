@@ -41,6 +41,9 @@ describe('an answer to an earlier version acts on nothing', () => {
     assert.deepEqual(sent, []);
     assert.match(describeAnswer(inbox.getCard('a1'), answer), /approved, but not sent: the card changed after you answered it: answer it again to send this/);
     await assert.rejects(inbox.answer('a1', { values: { approval_0: true }, by: owner }), rejects(400, /^version is required with approval_0: send the version of the card the person read$/));
+    // A decline types nothing, so it needs no version.
+    const declined = await inbox.answer('a1', { values: { approval_0: false }, comment: 'Not this tag.', by: owner });
+    assert.deepEqual([declined.version, declined.values['approval_0'], sent], [2, false, []]);
   });
 
   it('one-time code: no ticket is minted, and an answer without a version is refused', async () => {
@@ -101,6 +104,10 @@ describe('an answer to an earlier version acts on nothing', () => {
     const grant = { grant: 'db-staging', source: 'age', instance: 'laptop', until: NOW + 3_600_000 };
     await assert.rejects(inbox.answer('s1', { values: { DATABASE_URL: grant }, version: 1, by: owner }), rejects(409, /DATABASE_URL: nothing was sent, because the card changed to version 2 after you read version 1/));
     await assert.rejects(inbox.answer('s1', { values: { DATABASE_URL: grant }, by: owner }), rejects(400, /^version is required with DATABASE_URL: send the version of the card the person read$/));
+    // The person may type a value into the field instead of granting one, and that value acts the same way.
+    const typed = await sealValue(keys.publicKey, 'postgres://typed:not-real@localhost/demo');
+    await assert.rejects(inbox.answer('s1', { values: { DATABASE_URL: typed }, version: 1, by: owner }), rejects(409, /DATABASE_URL: nothing was sent, because the card changed to version 2 after you read version 1/));
+    await assert.rejects(inbox.answer('s1', { values: { DATABASE_URL: typed }, by: owner }), rejects(400, /^version is required with DATABASE_URL: send the version of the card the person read$/));
     assert.deepEqual(released, []);
     assert.equal(stored(inbox, 's1'), undefined);
   });
