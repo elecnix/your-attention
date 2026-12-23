@@ -19,6 +19,8 @@ after(async () => { await stopAgent(); await h.stop(); });
 /** Start the agent with this vale and a classifier that passes each card, and wait until it is connected. The short
  * limits leave each card a deadline of 12 seconds, which is time for one more try. */
 async function startAgent(vale: string[]): Promise<void> {
+  // A case that failed before its own stop leaves an agent running.
+  await stopAgent();
   const classifier = path.join(h.home, 'classifier.mjs');
   fs.writeFileSync(classifier, "process.stdout.write(JSON.stringify({ verdict: 'COMPLETE', rationale: 'It states the goal.' }));");
   const config = path.join(h.home, 'triage.json');

@@ -64,9 +64,10 @@ describe('a card.created call that replaces another one for the same card', () =
     await until('the first check', () => seen.length === 1);
     s.send(frame('h2', { card: { version: 2 } }));
     await until('a verdict', () => s.verdicts.length > 0);
+    // Read before the runner stops, since a stop aborts every check.
+    assert.ok(aborted, 'the newer call stopped the older check');
     await wait(50);
     await s.end();
-    assert.ok(aborted);
     assert.deepEqual(s.verdicts, [{ id: 'h2', body: good }]);
   });
 
