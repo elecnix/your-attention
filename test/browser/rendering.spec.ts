@@ -191,14 +191,14 @@ test('the queue border drags or takes arrow keys to resize the queue, and the wi
   await expect.poll(async () => Math.round((await queue.boundingBox())!.width)).toBe(Math.round(wider - 16));
 });
 
-test('text in the inbox and in its cards is IBM Plex Sans ExtraLight, larger than the defaults, and code stays monospace', async ({ page }) => {
+test('text in the inbox and in its cards is IBM Plex Sans ExtraLight, larger than the defaults, and code is JetBrains Mono', async ({ page }) => {
   await inbox.agent.post({ id: 'type', agent: 's-type', title: 'Typography', attachments: [{ src: `data:text/markdown;base64,${b64('Run `npm test` first.')}`, name: 'steps.md' }] });
   await inbox.open(page);
   await page.locator('.q', { hasText: 'Typography' }).click();
   const font = (sel: string) => page.locator(sel).first().evaluate((el) => { const s = getComputedStyle(el); return { family: s.fontFamily, size: parseFloat(s.fontSize) }; });
   expect((await font('body')).size).toBe(18);
   expect((await font('.card-title')).family).toMatch(/^"IBM Plex Sans"/);
-  expect((await font('.focus-card code')).family).toContain('monospace');
+  expect((await font('.focus-card code')).family).toMatch(/^"JetBrains Mono"/);
   // Headings and bold words stand out by color, at the weight and spacing of the text around them.
   for (const sel of ['body', '.queue h3', '.card-title']) {
     expect(await page.locator(sel).first().evaluate((el) => getComputedStyle(el).fontWeight), sel).toBe('200');

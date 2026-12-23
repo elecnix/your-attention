@@ -1701,7 +1701,7 @@ export const FRAME_BRIDGE = '<script>window.yourAttention={answer:function(v,c){
   + 'else if(el.value!=="")v[n]=el.value});parent.postMessage({yourAttention:"collected",id:e.data.id,values:v},"*")});<\/script>';
 /**
  * The app's text styles for an HTML card, placed after the agent's own CSS: its font, weight, spacing, text size and
- * colors, with the dim color for body text and the bright one for headings and bold words, and monospace for code. The agent keeps its layout, but every card reads the same as the rest of the inbox.
+ * colors, with the dim color for body text and the bright one for headings and bold words, and the code font for code. The agent keeps its layout, but every card reads the same as the rest of the inbox.
  */
 function frameTheme() {
   const root = getComputedStyle(document.documentElement);
@@ -1720,7 +1720,8 @@ function frameTheme() {
     + 'body *{font-family:inherit !important;font-weight:inherit !important;letter-spacing:inherit !important}'
     + 'body *:not(h1):not(h2):not(h3):not(h4):not(h5):not(h6){font-size:inherit !important}'
     + `h1,h2,h3,h4,h5,h6,b,strong,th{color:${token('--ink')} !important}`
-    + `code,code *,pre,pre *,kbd,samp{font-family:${token('--font-code')} !important;letter-spacing:normal !important}`
+    + `code,code *,pre,pre *,kbd,samp{font-family:${token('--font-code')} !important;letter-spacing:normal !important;`
+    + 'font-variant-ligatures:none !important;font-feature-settings:"liga" 0,"calt" 0 !important}'
     + `a[href^="https://herdr.invalid/v1/"]{color:${token('--accent')} !important;cursor:pointer}</style>`;
 }
 /** The tallest frame the page makes, so a card cannot grow the page without bound. The frame's height also takes its 2px of border. */

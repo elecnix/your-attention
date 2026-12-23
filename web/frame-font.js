@@ -1,12 +1,15 @@
-// The page's text font for an HTML card's frame. The frame loads nothing over the network, so its @font-face rules hold
-// the font files themselves: the Latin file, and the one with arrows and math signs when the card uses them. They are the
-// page's own rules, read from its stylesheet, so web/style.css stays the one place that says which file draws what.
-// Any other script in a card draws in the next font of the stack.
+// The page's fonts for an HTML card's frame. The frame loads nothing over the network, so its @font-face rules hold the
+// font files themselves: the text font's Latin file, the code font's when the card has code, and for each of the two the
+// file with arrows and math signs when the card uses them. They are the page's own rules, read from its stylesheet, so
+// web/style.css stays the one place that says which file draws what. Any other script in a card draws in the next font
+// of the stack.
 
 import { dataUrl } from './data-url.js';
 
-const FILES = { latin: 'IBMPlexSans-ExtraLight-Latin1.woff2', symbols: 'IBMPlexSans-ExtraLight-Pi.woff2' };
-const NONE = { latin: null, symbols: null };
+const FILES = ['IBMPlexSans-ExtraLight-Latin1.woff2', 'IBMPlexSans-ExtraLight-Pi.woff2', 'JetBrainsMono-ExtraLight-Latin.woff2', 'JetBrainsMono-ExtraLight-Symbols.woff2'];
+const NONE = { text: null, code: null, fallbacks: '' };
+/** An element that draws code, as a tag in the card or made by its script. */
+const CODE = /<(?:code|pre|kbd|samp)[\s>/]|createElement\(\s*["'`](?:code|pre|kbd|samp)["'`]/i;
 let loaded = null;
 let loading = null;
 
@@ -24,10 +27,14 @@ async function inlined(file) {
   throw new Error(`no face names ${file}`);
 }
 
-/** Read both files once. A failed read answers no font, so the card still shows, and the next card tries again. */
+/** The page's faces that name a font of the person's machine, for a character the code font lacks. They hold no file. */
+const fallbackFaces = () => [...document.styleSheets].filter((sheet) => sheet.href && new URL(sheet.href).origin === location.origin)
+  .flatMap((sheet) => [...sheet.cssRules]).filter((r) => r instanceof CSSFontFaceRule && r.cssText.includes('Code Fallback')).map((r) => r.cssText).join('');
+
+/** Read the files once. A failed read answers no font, so the card still shows, and the next card tries again. */
 export function loadFrameFont() {
-  loading ??= Promise.all([inlined(FILES.latin), inlined(FILES.symbols)])
-    .then(([latin, symbols]) => (loaded = { latin, symbols }), () => { loading = null; return NONE; });
+  loading ??= Promise.all(FILES.map(inlined))
+    .then(([latin, symbols, codeLatin, codeSymbols]) => (loaded = { text: { latin, symbols }, code: { latin: codeLatin, symbols: codeSymbols }, fallbacks: fallbackFaces() }), () => { loading = null; return NONE; });
   return loading;
 }
 
@@ -45,8 +52,9 @@ function uses(html, range) {
   return [...decoded].some((c) => { const code = c.codePointAt(0); return code > 0x7e && spans.some(([from, to]) => code >= from && code <= to); });
 }
 
-/** The style element that gives one card's frame its font. */
-export function frameFontStyle({ latin, symbols }, html) {
-  if (!latin) return '';
-  return `<style>${latin.css}${uses(html, symbols.range) ? symbols.css : ''}</style>`;
+/** The style element that gives one card's frame its fonts. */
+export function frameFontStyle({ text, code, fallbacks }, html) {
+  if (!text) return '';
+  const rules = ({ latin, symbols }) => latin.css + (uses(html, symbols.range) ? symbols.css : '');
+  return `<style>${rules(text)}${CODE.test(html) ? rules(code) + fallbacks : ''}</style>`;
 }
