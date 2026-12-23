@@ -1800,27 +1800,28 @@ await runCardHook({ url: 'http://inbox.test', token: 't', name: 'triage-example'
     assert.match(lines.join('\n'), /verdict failed: .*409/);
   });
 
-  it('sends the check\'s verdict for each card, and passes the card when the check throws', async () => {
-    const event = (id: string): string => `data: ${JSON.stringify({ type: 'hook', version: 1, id, hook: 'card.created', card, deadline: Date.now() + 60_000, person: { pages: 0, visible: false, activeAt: null } })}\n\n`;
+  it('sends the check\'s verdict for each card, and checks a card again when the check throws', async () => {
+    const event = (id: string, of: string): string => `data: ${JSON.stringify({ type: 'hook', version: 1, id, hook: 'card.created', card: { ...card, id: of }, deadline: Date.now() + 60_000, person: { pages: 0, visible: false, activeAt: null } })}\n\n`;
     const verdicts: { route: string; body: unknown }[] = [];
     const stop = new AbortController();
     const fetcher = (async (url: string | URL, init?: RequestInit) => {
       const route = new URL(String(url)).pathname;
       if (route === '/v1/extensions/stream') {
         assert.match(String(url), /name=triage-example/);
-        return new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode(event('h1') + event('h2'))); } }));
+        return new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode(event('h1', 'c1') + event('h2', 'c2'))); } }));
       }
       verdicts.push({ route, body: JSON.parse(String(init?.body)) });
       if (verdicts.length === 2) stop.abort();
       return Response.json({ ok: true });
     }) as typeof fetch;
     let calls = 0;
-    await runCardHook({ url: 'http://inbox.test', token: 't', name: 'triage-example', fetcher, log: () => {} }, async () => {
+    await runCardHook({ url: 'http://inbox.test', token: 't', name: 'triage-example', retryMs: 5, fetcher, log: () => {} }, async () => {
       if (++calls === 2) throw new Error('boom');
       return { verdict: 'return', reason: 'No goal.' };
     }, stop.signal);
     assert.deepEqual(verdicts.find((v) => v.route === '/v1/hooks/h1')?.body, { verdict: 'return', reason: 'No goal.' });
-    assert.match((verdicts.find((v) => v.route === '/v1/hooks/h2')?.body as { reason: string }).reason, /failed \(boom\), so the card went through/);
+    assert.deepEqual(verdicts.find((v) => v.route === '/v1/hooks/h2')?.body, { verdict: 'return', reason: 'No goal.' });
+    assert.equal(calls, 3);
   });
 
   it('frees the slot of a check that never settles at its card\'s deadline, tells the check to stop, and skips a card that waited past its own', async () => {
@@ -1831,7 +1832,7 @@ await runCardHook({ url: 'http://inbox.test', token: 't', name: 'triage-example'
       const route = new URL(String(url)).pathname;
       if (route === '/v1/extensions/stream') return new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode(event('hung', 200) + event('queued', 100) + event('next', 60_000))); } }));
       verdicts.push({ route, body: JSON.parse(String(init?.body)) });
-      if (verdicts.length === 3) stop.abort();
+      setTimeout(() => stop.abort(), 300);
       return Response.json({ ok: true });
     }) as typeof fetch;
     let told = false;
@@ -1843,11 +1844,7 @@ await runCardHook({ url: 'http://inbox.test', token: 't', name: 'triage-example'
       return new Promise(() => {});
     }, stop.signal);
     const by = Object.fromEntries(verdicts.map((v) => [v.route.split('/').pop(), v.body]));
-    assert.deepEqual(Object.keys(by).sort(), ['hung', 'next', 'queued']);
-    for (const late of ['hung', 'queued']) {
-      assert.equal(by[late]!.verdict, 'pass');
-      assert.match(by[late]!.reason, /did not finish before the card's deadline/);
-    }
+    assert.deepEqual(Object.keys(by), ['next'], 'a card out of time gets no verdict, so the policy of the inbox decides it');
     assert.equal(by['next']!.verdict, 'return');
     assert.deepEqual(checked, ['hung', 'next'], 'the card that waited past its deadline never reached the check');
     assert.ok(told, 'the hung check heard that its card ran out of time');

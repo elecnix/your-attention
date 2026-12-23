@@ -1,6 +1,7 @@
 // The loop every card.created extension runs: dial in on the extension stream, give each new card to a check, and
-// send its verdict back. Triage uses it, and so does the example in examples/triage-agent. A check that throws passes
-// the card, because a broken check must never keep a card from the person.
+// send its verdict back. Triage uses it, and so does the example in examples/triage-agent. A check that throws runs
+// again until the card's deadline. Then the loop answers nothing, and the inbox applies the policy of the connection,
+// so a card nobody checked reaches the person with a mark that says so.
 import type { FailurePolicy, HookEvent, HookName, ScreenMode } from '../core/hooks.ts';
 import { createLog } from '../log.ts';
 
@@ -18,7 +19,8 @@ export type CardCreated = Extract<HookEvent, { hook: 'card.created' }>;
 /** A GET (no body) or POST to the inbox with the extension's token. */
 export type InboxCall = <T>(route: string, body?: unknown) => Promise<T>;
 
-/** `signal` aborts when the extension stops or the card's deadline passes, so a check can cancel the work it started. */
+/** `signal` aborts when the extension stops, the card's deadline passes or a newer call for the card arrives, so a check
+ * can cancel the work it started. The loop drops whatever the check answers after that. */
 export type CardCheck = (ev: CardCreated, call: InboxCall, signal: AbortSignal) => Promise<Ruling>;
 
 export interface CardHookConfig {
@@ -31,9 +33,15 @@ export interface CardHookConfig {
   concurrency?: number;
   /** Which cards this connection screens: `open` also takes the open cards that have no verdict yet. Defaults to `new`. */
   screen?: ScreenMode;
+  /** The pause before a check that threw runs again. It doubles after each try, up to 16 times this. Defaults to one second. */
+  retryMs?: number;
   log?: (...a: unknown[]) => void;
   fetcher?: typeof fetch;
 }
+
+/** After this many cards in a row ran out of time on a check that throws, a card gets one try, so an outage doesn't
+ * hold every card until its deadline. */
+const OUTAGE_CARDS = 3;
 
 /** Run at most `limit` tasks at once, in arrival order. A limit below one runs one at a time. */
 export function limiter(asked: number): <T>(task: () => Promise<T>) => Promise<T> {
@@ -73,34 +81,52 @@ export async function runCardHook(cfg: CardHookConfig, check: CardCheck, signal:
   const auth = { authorization: `Bearer ${cfg.token}`, 'content-type': 'application/json' };
   const run = limiter(cfg.concurrency ?? 3);
   const call = inboxCaller(cfg.url, cfg.token, fetcher);
+  /** The call being checked for each card. The inbox keeps one call per card, so a newer one makes the older one void. */
+  const running = new Map<string, { call: string; replaced: AbortController }>();
+  let outOfTime = 0;
   const decide = async (ev: CardCreated): Promise<void> => {
-    let ruling: Ruling;
-    // By its deadline the inbox has passed the card, so a check still running then gives up its slot: a check that
-    // never settles must not keep every later card from its turn.
+    const older = running.get(ev.card.id);
+    // A reconnection brings a pending call again while its check still runs here.
+    if (older?.call === ev.id) return;
+    const mine = { call: ev.id, replaced: new AbortController() };
+    running.set(ev.card.id, mine);
+    older?.replaced.abort();
     const late = new AbortController();
     const timer = setTimeout(() => late.abort(), Math.max(0, ev.deadline - Date.now()));
-    // A check that ignores its abort keeps the race pending past a stop, so the stop clears the timer: it would
-    // otherwise keep the process alive until the card's deadline.
-    const onStop = (): void => clearTimeout(timer);
-    if (signal.aborted) onStop();
-    else signal.addEventListener('abort', onStop, { once: true });
-    const ends = AbortSignal.any([signal, late.signal]);
+    const ends = AbortSignal.any([signal, late.signal, mine.replaced.signal]);
+    // A check that ignores its abort still gives up its slot, and must not keep the process alive after a stop.
+    const ended = new Promise<undefined>((r) => { if (ends.aborted) r(undefined); else ends.addEventListener('abort', () => r(undefined), { once: true }); });
+    let ruling: Ruling | undefined;
+    let failure = '';
     try {
-      const tooLate = (): Error => new Error('it did not finish before the card\'s deadline');
-      ruling = await run(() => {
-        // A card whose deadline passed while it waited for a slot skips its check.
-        if (late.signal.aborted) return Promise.reject(tooLate());
-        return Promise.race([
-          check(ev, call, ends),
-          new Promise<never>((_, reject) => { late.signal.addEventListener('abort', () => reject(tooLate()), { once: true }); }),
-        ]);
-      });
-    } catch (e) {
-      ruling = { verdict: 'pass', reason: `${cfg.name} failed (${(e as Error).message}), so the card went through.` };
+      for (let pause = cfg.retryMs ?? 1000, tries = 0; !ruling && !ends.aborted; tries++) {
+        if (tries) {
+          await Promise.race([ended, new Promise<void>((r) => { const t = setTimeout(r, pause); void ended.then(() => { clearTimeout(t); r(); }); })]);
+          if (ends.aborted) break;
+          pause = Math.min(pause * 2, (cfg.retryMs ?? 1000) * 16);
+        }
+        try {
+          ruling = await run(async () => ends.aborted ? undefined : Promise.race([check(ev, call, ends), ended]));
+          if (ruling) failure = '';
+        } catch (e) {
+          failure = (e as Error).message;
+          // The older check of this card was stopped for this call, so only a check that ran may let the card through.
+          if (!ends.aborted && !older && outOfTime >= OUTAGE_CARDS) ruling = { verdict: 'pass', reason: `${cfg.name} failed (${failure}), so the card went through.` };
+          else if (!ends.aborted) log('check failed, trying again:', ev.card.id, failure);
+        }
+      }
     } finally {
       clearTimeout(timer);
-      signal.removeEventListener('abort', onStop);
+      if (running.get(ev.card.id) === mine) running.delete(ev.card.id);
     }
+    // What a stopped check answered is void: its commands were cut short, and it would pass a card nobody checked.
+    if (ends.aborted || !ruling) {
+      if (failure && late.signal.aborted) outOfTime++;
+      const why = mine.replaced.signal.aborted ? 'a newer call for the card replaced this one' : signal.aborted ? 'the extension stopped' : 'the deadline of the card passed';
+      log('no verdict for', ev.card.id, `since ${why}${failure ? `, and the last check failed (${failure})` : ''}`);
+      return;
+    }
+    if (!failure) outOfTime = 0;
     try {
       await call(`/v1/hooks/${ev.id}`, ruling);
       log(ruling.verdict, ev.card.id, ruling.reason);
