@@ -24,7 +24,7 @@ function consoleLines(page: Page): string[] {
 }
 
 /** The lines that say the page ignored a message of this card's frame, for this reason. */
-const ignored = (lines: string[], id: string, why: string) => lines.filter((l) => l.includes(`card ${id} (${why})`) && l.includes('no user activation'));
+const ignored = (lines: string[], id: string, why: string) => lines.filter((l) => l.includes('no user activation') && (l.match(new RegExp(`card ${id} \\(([^)]*)\\)`))?.[1] ?? '').split(', ').includes(why));
 
 /** Open the page with no gesture at all. Playwright's own checks on the page, such as a locator's wait, give the page a
  * user activation that no event shows, so a test that proves an answer is ignored reads only the console and the inbox. */
@@ -180,6 +180,7 @@ test('a held answer ends with the refusal line when the person clicks into the P
   await page.waitForTimeout(1_000);
   await page.mouse.click(pdf.x, pdf.y);
   await expect.poll(() => ignored(lines, 'held-pdf', 'other-frame').length, { timeout: 6_000 }).toBe(1);
+  expect(ignored(lines, 'held-pdf', 'refused-after-wait')).toHaveLength(1);
   expect((await inbox.state()).answers['held-pdf']).toBeUndefined();
   await expect(page.locator('.html-checking')).toHaveCount(0);
   await expect(page.locator('.html-refused')).toHaveText(REFUSED);
@@ -215,6 +216,46 @@ test('sends an answer message at once after a click inside the card, when the pa
   await frame.locator('#b').click();
   await expect.poll(async () => (await inbox.state()).answers['clicked'], { timeout: 1_500 }).toEqual(expect.objectContaining({ values: { colour: 'blue' }, comment: 'from the card' }));
   expect(await page.evaluate(() => document.documentElement.dataset['held'] ?? 'no')).toBe('no');
+});
+
+test('sends an answer message at once from a revised card, after the loads of its frame, an image and a PDF', async ({ page }) => {
+  await inbox.agent.post({ id: 'reloaded', agent: 's-gesture', title: 'Pick a colour', html: '<p>First version</p>', priority: 'now' });
+  await inbox.open(page);
+  await htmlCardFrame(page);
+  await afterLoad(page);
+  // The revision loads the card's frame again, and a new image and PDF on the page: none of those loads is a gesture.
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  const html = "<button id=b onclick=\"yourAttention.answer({colour:'blue'},'')\">Blue</button>";
+  await inbox.agent.post({ id: 'reloaded', agent: 's-gesture', title: 'Pick a colour', html, priority: 'now', attachments: [{ src: `data:image/png;base64,${png}`, name: 'dot.png' }, PDF] });
+  await expect(page.locator('iframe.pdf')).toHaveCount(1);
+  await expect(page.locator('.focus-card img').first()).toBeVisible();
+  const frame = await htmlCardFrame(page);
+  await expect(frame.locator('#b')).toBeVisible();
+  await frame.locator('#b').click();
+  await expect.poll(async () => (await inbox.state()).answers['reloaded']?.values, { timeout: 1_500 }).toEqual({ colour: 'blue' });
+});
+
+test('takes an answer message sent just after a click inside the card, a second after the page loaded', async ({ page }) => {
+  const lines = consoleLines(page);
+  await page.addInitScript(() => {
+    if (window !== window.top) return;
+    new MutationObserver(() => { if (document.querySelector('.html-checking')) document.documentElement.dataset['held'] = 'yes'; })
+      .observe(document, { childList: true, subtree: true });
+  });
+  const html = "<button id=b style='display:block;width:240px;height:80px' onclick=\"setTimeout(function(){yourAttention.answer({colour:'blue'},'')},100)\">Blue</button>";
+  await inbox.agent.post({ id: 'early', agent: 's-gesture', title: 'Pick a colour', html, priority: 'now' });
+  await openUntouched(page);
+  const loaded = Date.now();
+  // The frame has painted once it reports its height. Chromium drops a click on a sandboxed frame before its first paint.
+  await expect.poll(async () => (await page.locator('iframe.html-card').boundingBox())?.height ?? 0).toBeGreaterThan(60);
+  const card = await page.locator('iframe.html-card').boundingBox();
+  if (!card) throw new Error('no card frame');
+  await page.waitForTimeout(Math.max(0, 1_000 - (Date.now() - loaded)));
+  await page.mouse.click(card.x + 40, card.y + 30);
+  await expect.poll(async () => (await inbox.state()).answers['early']?.values, { timeout: 8_000 }).toEqual({ colour: 'blue' });
+  // The answer came within the load's window, so it waited, and the wait ended in the answer: no line for it.
+  expect(await page.evaluate(() => document.documentElement.dataset['held'] ?? 'no')).toBe('yes');
+  expect(lines.filter((l) => l.includes('card early ('))).toEqual([]);
 });
 
 test('holds a message from the card only for what remains of the page\'s own activation, and shows why', async ({ page }) => {

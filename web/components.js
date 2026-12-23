@@ -1741,7 +1741,11 @@ if (typeof window !== 'undefined') {
   for (const type of ['keydown', 'keyup', 'mousedown', 'pointerdown', 'pointerup', 'click', 'touchend']) {
     window.addEventListener(type, () => gesture(), { capture: true, passive: true });
   }
-  for (const type of ['load', 'pageshow']) window.addEventListener(type, () => gesture(LOAD_MS), { capture: true, passive: true });
+  // The page's own load only. The browser leaves the window out of the path of an image's or a frame's load event, and the
+  // test of the target says so here as well.
+  for (const type of ['load', 'pageshow']) {
+    window.addEventListener(type, (e) => { if (e.target === document || e.target === window) gesture(LOAD_MS); }, { capture: true, passive: true });
+  }
 }
 /**
  * A gesture inside another frame, such as a PDF attachment, activates the page as well, and the page sees no event for a
@@ -1780,7 +1784,8 @@ function sampleWhileShown(frameRef) {
  * page holds no user activation, `no-focus` when the card's frame does not hold the focus, `page-activation` when the
  * page's own gesture may explain the activation, and `other-frame` when a gesture in another frame may. A message that
  * comes within the activation of such a gesture waits once, for what remains of it, and calls `onWait`. At the end of
- * that wait it goes only if no such gesture came meanwhile and the page is still active, so a wait never starts again.
+ * that wait it goes only if no such gesture came meanwhile and the page is still active, so a wait never starts again. A
+ * refusal at the end of a wait reads `refused-after-wait`, then its cause.
  */
 export function frameGesture(frame, onWait) {
   if (!navigator.userActivation?.isActive) return Promise.resolve('not-active');
@@ -1792,11 +1797,12 @@ export function frameGesture(frame, onWait) {
   const wait = Math.max(page, other) + ACTIVATION_MS - performance.now();
   if (wait <= 0) return Promise.resolve(null);
   onWait?.();
+  // A wait that ends in a refusal says so first, so the console tells a refused click from one the page never waited on.
   return new Promise((resolve) => setTimeout(() => {
     sampleFocus(frame);
-    if (pageGestureAt > page) return resolve('page-activation');
-    if (otherFrameAt > other) return resolve('other-frame');
-    resolve(navigator.userActivation?.isActive ? null : why());
+    if (pageGestureAt > page) return resolve('refused-after-wait, page-activation');
+    if (otherFrameAt > other) return resolve('refused-after-wait, other-frame');
+    resolve(navigator.userActivation?.isActive ? null : `refused-after-wait, ${why()}`);
   }, wait));
 }
 /** The tallest frame the page makes, so a card cannot grow the page without bound. The frame's height also takes its 2px of border. */
