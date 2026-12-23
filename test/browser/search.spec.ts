@@ -40,9 +40,9 @@ test('the queue has a quiet search field beside Group by, and the shortcut focus
   expect(word.width).toBeLessThanOrEqual(word.room);
   // The browser keeps room for a clear button, which would cut the word. An empty field looks as it does with no button.
   await search(page).blur();
-  const shown = await search(page).screenshot();
+  const shown = await search(page).screenshot({ animations: 'disabled' });
   await page.addStyleTag({ content: '.search-field::-webkit-search-cancel-button { display: none !important; }' });
-  expect(shown.equals(await search(page).screenshot())).toBe(true);
+  expect(shown.equals(await search(page).screenshot({ animations: 'disabled' }))).toBe(true);
   // Beside it, not above it: the two share a line.
   expect(Math.abs(field!.y - select!.y)).toBeLessThanOrEqual(8);
 });
