@@ -33,10 +33,11 @@ if (state.warning) log(state.warning);
 const stop = new AbortController();
 for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => stop.abort());
 // The inbox takes no card from an extension token, so the card about a broken check goes out with this machine's agent
-// token, to the same inbox. Without one, the log alone says it.
+// token. It reads the file that gave the extension its inbox, so a pairing in client.json can't send the card elsewhere.
+// Without an agent token there, the log alone says it.
 const reportOutage = async (outage: Outage): Promise<void> => {
-  const agent = loadAgentConfig();
-  if (!agent || agent.url !== inbox.url || agent.token === inbox.token) { log(`no agent token for ${inbox.url}, so no card says that ${outage.check} fails: ${outage.reason}`); return; }
+  const agent = loadAgentConfig(undefined, { only: inbox.source ?? 'server.json' });
+  if (!agent || agent.token === inbox.token) { log(`no agent token for ${inbox.url}, so no card says that ${outage.check} fails: ${outage.reason}`); return; }
   const posted = await new Client(agent).post(outageCard(outage, name, state, configFile));
   log(`posted card ${posted.id}: ${outage.check} fails on card after card`);
 };

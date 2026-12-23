@@ -168,6 +168,17 @@ describe('a check that cannot decide', () => {
     assert.deepEqual(s.verdicts.map((v) => v.id), ['h-d']);
     assert.match(s.verdicts[0]!.body.reason, /^gate failed \(boom\), so the card went through\.$/);
   });
+
+  it('counts a check that throws without a message', async () => {
+    const s = stand(() => Promise.reject(new Error()));
+    await s.connected();
+    s.send(['a', 'b', 'c'].map((id) => frame(`h-${id}`, { inMs: 80, card: { id } })).join(''));
+    await until('three cards out of time', () => s.lines.filter((l) => /no verdict/.test(l)).length === 3);
+    s.send(frame('h-d', { card: { id: 'd' } }));
+    await until('a verdict', () => s.verdicts.length > 0);
+    await s.end();
+    assert.equal(s.verdicts[0]!.body.reason, 'gate failed (it gave no reason), so the card went through.');
+  });
 });
 
 describe('the card.created hook runner', () => {

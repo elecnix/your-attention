@@ -109,7 +109,7 @@ export async function runCardHook(cfg: CardHookConfig, check: CardCheck, signal:
           ruling = await run(async () => ends.aborted ? undefined : Promise.race([check(ev, call, ends), ended]));
           if (ruling) failure = '';
         } catch (e) {
-          failure = (e as Error).message;
+          failure = (e as Error | undefined)?.message || 'it gave no reason';
           // The older check of this card was stopped for this call, so only a check that ran may let the card through.
           if (!ends.aborted && !older && outOfTime >= OUTAGE_CARDS) ruling = { verdict: 'pass', reason: `${cfg.name} failed (${failure}), so the card went through.` };
           else if (!ends.aborted) log('check failed, trying again:', ev.card.id, failure);

@@ -44,6 +44,9 @@ const outages = async (): Promise<Card[]> => ((await h.stored()) as { cards: Car
 
 describe('the example triage agent without vale', () => {
   it('marks each card, and posts one card about vale after the third', async () => {
+    // A pairing that spells the address of this inbox another way doesn't keep the card about vale from it.
+    const pairing = path.join(h.home, 'client.json');
+    fs.writeFileSync(pairing, JSON.stringify({ url: `${h.server.url}/`, token: 'a-pairing-of-this-machine' }));
     await startAgent([path.join(h.home, 'no-such-vale')]);
     for (const id of ['one', 'two', 'three']) await post(id);
     for (const id of ['one', 'two', 'three']) assert.equal((await triaged(id)).triage?.reason, 'Every check that ran passed the card. Vale failed to run, so triage checked this card without it.');
@@ -61,6 +64,7 @@ describe('the example triage agent without vale', () => {
     await triaged('five');
     assert.equal((await outages()).length, 1);
     await stopAgent();
+    fs.rmSync(pairing);
   });
 
   it('leaves a card waiting when it stops during the check, and checks it after the restart', async () => {
