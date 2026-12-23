@@ -2123,7 +2123,7 @@ One approval has two texts: the sentence the answer records, and the one inside 
 
 The inbox compares `digest` with `typedDigest`, and never opens the sealed value. When they are the same, the pane got the sentence the answer records. When they differ, the page says that the carrier reports other text than you signed, and the agent's line tells it to check the pane. The result keeps its `sentAt`, so nothing is typed a second time. A carrier from before the digest reports none, and the page then says that the carrier did not confirm the text.
 
-The digest is not a defense against the operator. A passkey prompt shows the origin and not the sentence. A hosted operator who serves changed page code can show the owner one sentence and sign another, and the digest then covers the text that was signed. The owner's trust in the operator sets that limit.
+The digest is not a defense against the operator. A passkey prompt shows the origin and not the sentence, so a hosted operator who serves changed page code can show the owner one sentence and sign another, and the digest then covers the text that was signed. The owner's trust in the operator sets that limit.
 
 ### Delivering to a carrier
 
