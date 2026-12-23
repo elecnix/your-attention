@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
-import { startInbox, type TestInbox } from './inbox.ts';
+import { plexLoaded, startInbox, type TestInbox } from './inbox.ts';
 
 let inbox: TestInbox;
 test.beforeAll(async () => { inbox = await startInbox(); });
@@ -191,16 +191,44 @@ test('the queue border drags or takes arrow keys to resize the queue, and the wi
   await expect.poll(async () => Math.round((await queue.boundingBox())!.width)).toBe(Math.round(wider - 16));
 });
 
-test('text in the inbox and in its cards is Gill Sans, larger than the defaults, and code stays monospace', async ({ page }) => {
+test('text in the inbox and in its cards is IBM Plex Sans ExtraLight, larger than the defaults, and code stays monospace', async ({ page }) => {
   await inbox.agent.post({ id: 'type', agent: 's-type', title: 'Typography', attachments: [{ src: `data:text/markdown;base64,${b64('Run `npm test` first.')}`, name: 'steps.md' }] });
   await inbox.open(page);
   await page.locator('.q', { hasText: 'Typography' }).click();
   const font = (sel: string) => page.locator(sel).first().evaluate((el) => { const s = getComputedStyle(el); return { family: s.fontFamily, size: parseFloat(s.fontSize) }; });
   expect((await font('body')).size).toBe(18);
-  expect((await font('.card-title')).family).toContain('Gill Sans');
+  expect((await font('.card-title')).family).toMatch(/^"IBM Plex Sans"/);
   expect((await font('.focus-card code')).family).toContain('monospace');
-  const header = await page.locator('.queue h3').first().evaluate((el) => Number(getComputedStyle(el).fontWeight));
-  expect(header).toBeGreaterThanOrEqual(600);
+  // Headings and bold words stand out by color, at the weight and spacing of the text around them.
+  for (const sel of ['body', '.queue h3', '.card-title']) {
+    expect(await page.locator(sel).first().evaluate((el) => getComputedStyle(el).fontWeight), sel).toBe('200');
+  }
+  expect(await page.locator('.card-title').first().evaluate((el) => getComputedStyle(el).letterSpacing)).toMatch(/^(0px|normal)$/);
+});
+
+test('the inbox serves the font itself, and the page loads the other scripts only for the text that needs them', async ({ page }) => {
+  const fonts: string[] = [];
+  page.on('request', (r) => { if (r.resourceType() === 'font') fonts.push(r.url()); });
+  await inbox.agent.post({ id: 'glyphs-fr', agent: 's-glyphs', title: 'Déjà vu, cœur et garçon', text: 'Plain text.' });
+  await inbox.openCard(page, 'Déjà vu, cœur et garçon');
+  expect(await plexLoaded(page)).toBeGreaterThanOrEqual(1);
+  expect(fonts.some((f) => f.includes('Cyrillic'))).toBe(false);
+  expect(fonts.every((f) => f.startsWith(`${inbox.server.url}/fonts/`))).toBe(true);
+  await inbox.agent.post({ id: 'glyphs-ru', agent: 's-glyphs', title: 'Glyphs beyond Latin', text: 'Привет → x ≤ 5' });
+  await page.locator('.q', { hasText: 'Glyphs beyond Latin' }).click();
+  await expect.poll(() => fonts.filter((f) => /Cyrillic|Pi/.test(f)).length).toBe(2);
+  const res = await page.request.get(`${inbox.server.url}/fonts/IBMPlexSans-ExtraLight-Latin1.woff2`);
+  expect(res.headers()['content-type']).toBe('font/woff2');
+  expect(res.headers()['cache-control']).toBe('max-age=86400');
+});
+
+test('a diagram measures its labels in the page font, even when the font arrives late', async ({ page }) => {
+  await page.route('**/fonts/*Pi.woff2', async (route) => { await new Promise((r) => setTimeout(r, 1500)); await route.continue(); });
+  await inbox.agent.post({ id: 'late-font', agent: 's-late-font', title: 'A diagram with arrows', text: '```mermaid\nflowchart LR\n  A["≤ ≥ ≠ → ← ≤ ≥ ≠ → ←"] --> B[Done]\n```' });
+  await inbox.openCard(page, 'A diagram with arrows');
+  const label = page.locator('.focus-card svg[id^="diagram-"] .nodeLabel').first();
+  await label.waitFor();
+  expect(await page.evaluate(() => document.fonts.check('200 16px "IBM Plex Sans"', '≤→'))).toBe(true);
 });
 
 test('the top bar links to the project on GitHub', async ({ page }) => {
@@ -508,8 +536,8 @@ test('the recommendation stands out: a labeled callout at the card text size, ab
   await expect(rec).toHaveText(/Recommendation\s*Merge it\./);
   const size = (l: import('@playwright/test').Locator) => l.evaluate((el) => getComputedStyle(el).fontSize);
   const weight = (l: import('@playwright/test').Locator) => l.evaluate((el) => Number(getComputedStyle(el).fontWeight));
-  // The label is bold in the page's type, heavier than the text, and in the accent color.
-  expect(await weight(rec.locator('.label'))).toBeGreaterThan(await weight(rec.locator('.markdown p')));
+  // The label stands out by the accent color alone, at the weight of the text.
+  expect(await weight(rec.locator('.label'))).toBe(await weight(rec.locator('.markdown p')));
   expect(await rec.locator('.label').evaluate((el) => getComputedStyle(el).color)).not.toBe(await rec.locator('.markdown p').evaluate((el) => getComputedStyle(el).color));
   expect(await size(rec.locator('.markdown p'))).toBe(await size(page.locator('.focus-card .card-text p').first()));
   // A light marker: a line at its left and no fill, so it never looks like the selected card or a picked option.
@@ -542,9 +570,11 @@ test('a recommended option carries a Recommended tag and the recommendation insi
   const look = (l: import('@playwright/test').Locator) => l.evaluate((el) => [getComputedStyle(el).backgroundColor, getComputedStyle(el).borderTopColor]);
   expect(await look(merge)).toEqual(await look(wait));
   expect(await merge.locator('.rec-tag').evaluate((el) => getComputedStyle(el).backgroundColor)).toBe('rgba(0, 0, 0, 0)');
-  // The tag is heavier than the recommendation under it, as the Recommendation label is.
+  // The tag stands out from the recommendation under it by its color, as the Recommendation label does.
   const weight = (l: import('@playwright/test').Locator) => l.evaluate((el) => Number(getComputedStyle(el).fontWeight));
-  expect(await weight(merge.locator('.rec-tag'))).toBeGreaterThan(await weight(merge.locator('.rec-in-option .card-text p').first()));
+  expect(await weight(merge.locator('.rec-tag'))).toBe(await weight(merge.locator('.rec-in-option .card-text p').first()));
+  const color = (l: import('@playwright/test').Locator) => l.evaluate((el) => getComputedStyle(el).color);
+  expect(await color(merge.locator('.rec-tag'))).not.toBe(await color(merge.locator('.rec-in-option .card-text p').first()));
   // Picking it still works and looks as before.
   await merge.click();
   await expect(merge).toHaveAttribute('aria-checked', 'true');

@@ -21,6 +21,12 @@ export async function htmlCardFrame(page: Page): Promise<FrameLocator> {
   return frame;
 }
 
+/** How many files of the page's text font the browser has loaded, once none is still on its way. */
+export const plexLoaded = (page: Page) => page.evaluate(async () => {
+  await document.fonts.ready;
+  return [...document.fonts].filter((f) => f.family.includes('IBM Plex Sans') && f.status === 'loaded').length;
+});
+
 /** Open the dialog that the button of that name in the bar opens, and return it once its content shows. */
 export async function openDialog(page: Page, name: string) {
   await page.getByRole('button', { name }).click();

@@ -56,3 +56,30 @@ for (const scheme of ['dark', 'light'] as const) {
     await label.screenshot({ path: path.join(dir, `resume-${scheme}.png`) });
   });
 }
+
+for (const scheme of ['dark', 'light'] as const) {
+  test(`in the ${scheme} theme, the page's own main buttons look like a card's Send answer, with text that reads`, async ({ page }) => {
+    await inbox.server.inbox.setSettings({ allowHtml: true });
+    await inbox.agent.post({ id: `html-${scheme}`, agent: 's-html', title: `An HTML card, ${scheme}`, html: '<p>Hi</p>', priority: 'now' });
+    await page.emulateMedia({ colorScheme: scheme });
+    // The colours as the screen shows them, read back from a canvas, since a token may hold oklch().
+    const look = (name: string, exact = true) => page.getByRole('button', { name, exact }).first().evaluate((el) => {
+      const ctx = document.createElement('canvas').getContext('2d')!;
+      const rgb = (color: string) => { ctx.fillStyle = color; ctx.fillRect(0, 0, 1, 1); return [...ctx.getImageData(0, 0, 1, 1).data].slice(0, 3); };
+      const light = (c: number[]) => { const [r, g, b] = c.map((v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4)); return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!; };
+      const s = getComputedStyle(el);
+      const [fill, text] = [rgb(s.backgroundColor), rgb(s.color)];
+      const [low, high] = [light(fill), light(text)].sort((a, b) => a - b);
+      return { colors: { fill, text }, contrast: (high! + 0.05) / (low! + 0.05) };
+    });
+    await inbox.openCard(page, 'Pick a release date?');
+    const card = await look('Send answer');
+    expect(card.contrast).toBeGreaterThanOrEqual(4.5);
+    await page.locator('.q', { hasText: `An HTML card, ${scheme}` }).click();
+    await page.locator('iframe.html-card').waitFor();
+    expect((await look('Send answer')).colors).toEqual(card.colors);
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    await page.getByRole('button', { name: 'Set a PIN' }).click();
+    expect((await look('Set PIN')).colors).toEqual(card.colors);
+  });
+}

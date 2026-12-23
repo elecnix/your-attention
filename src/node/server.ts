@@ -40,7 +40,7 @@ import { NOTICE, sendDue, telemetryEnv, type TelemetryEnv } from './telemetry.ts
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const WEB = path.join(ROOT, 'web');
-const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
+const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.webmanifest': 'application/manifest+json' };
 
 function vendorDir(): string {
   const url = import.meta.resolve('@openuidev/browser-bundle');
@@ -130,7 +130,7 @@ function serveStatic(pathname: string, res: http.ServerResponse): boolean {
   const rel = vendor ? pathname.slice('/vendor/'.length) : pathname === '/' ? 'index.html' : pathname.slice(1);
   const file = vendor && VENDOR_FILES[rel] ? VENDOR_FILES[rel] : path.resolve(base, rel);
   if (!(vendor && VENDOR_FILES[rel]) && !file.startsWith(base + path.sep) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) return false;
-  res.writeHead(200, { 'content-type': TYPES[path.extname(file)] ?? 'application/octet-stream', 'cache-control': vendor ? 'max-age=86400' : 'no-store' });
+  res.writeHead(200, { 'content-type': TYPES[path.extname(file)] ?? 'application/octet-stream', 'cache-control': vendor || pathname.startsWith('/fonts/') ? 'max-age=86400' : 'no-store' });
   fs.createReadStream(file).pipe(res);
   return true;
 }

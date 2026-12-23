@@ -78,8 +78,8 @@ test('hover shows the prefetched preview, then replaces it in place when the fre
   const drawn = await popover(page).elementHandle();
   release();
   await expect(popover(page)).toContainText('Keep the text a form loses, again');
-  // The page draws all its text light, so the title has to hold its own weight against that rule.
-  await expect(popover(page).locator('.link-preview-title')).toHaveCSS('font-weight', '600');
+  // The title stands out by its color, at the page's one weight.
+  await expect(popover(page).locator('.link-preview-title')).toHaveCSS('font-weight', '200');
   expect(await drawn!.evaluate((e) => e.isConnected)).toBe(true);
   for (const text of ['octo/site', '#12', 'open', 'by mona', 'keep-form-text → main', 'checks failing: 8 passed, 1 failed, 2 pending', 'review: changes requested', 'updated 3 h ago']) await expect(popover(page)).toContainText(text);
   await shot(page, 'pull-after');

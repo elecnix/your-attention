@@ -1,6 +1,8 @@
 // Images the person pastes into an answer: which clipboard items count, which files the inbox accepts, and the
 // thumbnails under a field. The state is per card, so a draft survives a re-render and a revision of the card.
 // An answer takes any file. A thumbnail shows an image; anything else shows its name, since an img cannot draw it.
+import { dataUrl } from './data-url.js';
+
 export const IMAGE_LIMIT_BYTES = 8 * 1024 * 1024;
 /** The event a draft's thumbnail sends to open its image full screen. The strip is drawn outside React, so the page's
  * ImageZoomHost hears it and opens the overlay an attachment opens in. Its detail is `{src, alt, from}`. */
@@ -61,12 +63,7 @@ export const pastedImages = {
   async add(cardId, field, file) {
     const early = draftProblem(drafts.get(cardId) || [], file);
     if (early) return early;
-    const src = await new Promise((resolve, reject) => {
-      const r = new FileReader();
-      r.onload = () => resolve(r.result);
-      r.onerror = () => reject(new Error('the browser could not read the image'));
-      r.readAsDataURL(file);
-    });
+    const src = await dataUrl(file, 'the browser could not read the image');
     // Read the draft again: a second paste or a drop can land while this one decodes, and the list read before the
     // await would drop that image when this one is written back.
     const have = drafts.get(cardId) || [];

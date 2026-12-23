@@ -21,6 +21,7 @@ import { agentGroups, agentList, harnessName, searchAgents, visibleAgents, works
 import { linkOutcome } from './details.js';
 import { ZOOM_IMAGE_EVENT, drawStrips, onPastedChange, pastedImages } from './paste-images.js';
 import { skipAria, skipTip } from './shortcuts.js';
+import { frameFont, frameFontStyle, loadFrameFont } from './frame-font.js';
 
 export { agentName, answerValues, approvalValues, cardSource, describe, formValues, parseSource, presenceOf, recommendedOptions, secretFieldsOf, triageState, waitingAnswer };
 
@@ -98,6 +99,8 @@ function diagramTheme() {
 function drawDiagram(source) {
   const run = drawing.then(async () => {
     const mermaid = await loadMermaid();
+    // mermaid sizes each box to its label, so the font for the label's characters comes first.
+    await document.fonts.load('200 16px "IBM Plex Sans"', source).catch(() => {});
     mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', layout: 'dagre', look: 'classic', suppressErrorRendering: true, ...diagramTheme() });
     return (await mermaid.render(`diagram-${++drawn}`, source)).svg;
   });
@@ -1713,10 +1716,10 @@ function frameTheme() {
   const dark = isDark();
   return `<style>:root{color-scheme:${dark ? 'dark' : 'light'}}`
     + `html,body{background:${token('--panel')} !important;color:${bodyText} !important;font-family:${token('--font-text')} !important;`
-    + `font-size:${size} !important;line-height:1.5 !important;font-weight:200 !important;letter-spacing:.02em !important}`
+    + `font-size:${size} !important;line-height:1.5 !important;font-weight:200 !important;letter-spacing:0 !important}`
     + 'body *{font-family:inherit !important;font-weight:inherit !important;letter-spacing:inherit !important}'
     + 'body *:not(h1):not(h2):not(h3):not(h4):not(h5):not(h6){font-size:inherit !important}'
-    + `h1,h2,h3,h4,h5,h6,b,strong,th{font-weight:300 !important;color:${token('--ink')} !important}`
+    + `h1,h2,h3,h4,h5,h6,b,strong,th{color:${token('--ink')} !important}`
     + `code,code *,pre,pre *,kbd,samp{font-family:${token('--font-code')} !important;letter-spacing:normal !important}`
     + `a[href^="https://herdr.invalid/v1/"]{color:${token('--accent')} !important;cursor:pointer}</style>`;
 }
@@ -1862,6 +1865,10 @@ export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, onForward
   const [once, setOnce] = React.useState(null);
   const [always, setAlways] = React.useState(allowed);
   const [height, setHeight] = React.useState(null);
+  // The frame waits for its font, so the card never shows in another one first.
+  const [font, setFont] = React.useState(frameFont);
+  React.useEffect(() => { let live = true; if (!font) loadFrameFont().then((f) => live && setFont(f)); return () => { live = false; }; }, []);
+  const fontStyle = React.useMemo(() => font && frameFontStyle(font, card.html), [font, card.html]);
   const [checking, setChecking] = React.useState(0);
   const [refused, setRefused] = React.useState(false);
   React.useEffect(() => setAlways(allowed), [allowed]);
@@ -1937,7 +1944,7 @@ export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, onForward
   }
   return h(React.Fragment, null,
     // The new tab leaves the sandbox, so the linked page works as it does anywhere. It opens without a reference back to this page.
-    h('iframe', { ref, className: 'html-card', style: height ? { height: `calc(${height}px + 2px)` } : undefined, sandbox: 'allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox', srcDoc: FRAME_POLICY + FRAME_LINKS + FRAME_BRIDGE + card.html + frameTheme(), title: card.title }),
+    fontStyle !== null && h('iframe', { ref, className: 'html-card', style: height ? { height: `calc(${height}px + 2px)` } : undefined, sandbox: 'allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox', srcDoc: FRAME_POLICY + FRAME_LINKS + FRAME_BRIDGE + fontStyle + card.html + frameTheme(), title: card.title }),
     always
       ? h('button', { type: 'button', className: 'link html-off', onClick: () => { setOnce(null); allow(false); } }, 'Stop showing HTML cards')
       : h('button', { type: 'button', className: 'link html-off', onClick: () => allow(true) }, 'Always show HTML cards'),

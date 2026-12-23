@@ -354,7 +354,7 @@ test('a revision of the HTML card you are commenting on keeps your comment and i
 test('an HTML card takes the app font, text size and weights, whatever its own styles say', async ({ page }) => {
   await inbox.server.inbox.setSettings({ allowHtml: true });
   const html = '<style>body{font:12px Arial;color:#ff0000}.why{font-size:10px}b{font-weight:900}</style>'
-    + '<p id=p>Plain <b id=b>bold</b></p><div class=why id=why>Small print</div><code id=code>npm test</code>';
+    + '<p id=p>Plain é → <b id=b>bold</b></p><div class=why id=why>Small print</div><code id=code>npm test</code>';
   await inbox.agent.post({ id: 'html-theme', agent: 's-html-theme', title: 'Styled by its agent', html, priority: 'now' });
   await inbox.open(page);
   await page.locator('.q', { hasText: 'Styled by its agent' }).click();
@@ -374,9 +374,29 @@ test('an HTML card takes the app font, text size and weights, whatever its own s
   expect(p.size).toBe(app.size);
   expect(p.color).toBe(app.color);
   expect((await style('#why')).size).toBe(app.size);
-  expect(Number((await style('#b')).weight)).toBeLessThanOrEqual(400);
+  expect((await style('#b')).weight).toBe('200');
+  // The frame reaches no network, so it holds the font: the faces it uses have loaded, arrows included.
+  await expect.poll(() => frame.locator('body').evaluate(() => document.fonts.check('200 16px "IBM Plex Sans"', 'é→') && [...document.fonts].some((f) => f.status === 'loaded'))).toBe(true);
   expect((await style('#b')).color).toBe(app.ink);
   expect((await style('#code')).family).toMatch(/monospace/);
+});
+
+test('an HTML card holds the symbols file only when it uses a symbol, however the card writes it', async ({ page }) => {
+  await inbox.server.inbox.setSettings({ allowHtml: true });
+  const cards = {
+    'No symbol, déjà vu': ['<p>déjà vu</p>', 1],
+    'A symbol as an entity': ['<p>&rarr;</p>', 2],
+    'A symbol as a CSS escape': ['<style>p::after{content:"\\002192"}</style><p>Next</p>', 2],
+    'A symbol as a script escape': ['<p></p><script>document.querySelector("p").textContent="\\u2192a"</script>', 2],
+    'A symbol as a long script escape': ['<p></p><script>document.querySelector("p").textContent="\\u{2264}"</script>', 2],
+  } as const;
+  for (const [title, [html]] of Object.entries(cards)) await inbox.agent.post({ agent: 's-symbols', title, html, priority: 'now' });
+  await inbox.open(page);
+  for (const [title, [, faces]] of Object.entries(cards)) {
+    await page.locator('.q', { hasText: title }).filter({ hasText: new RegExp(`${title}(?! )`) }).first().click();
+    await expect(page.locator('.focus-card .card-title')).toHaveText(title);
+    await expect.poll(() => page.frameLocator('iframe.html-card').locator('body').evaluate(() => document.fonts.size), title).toBe(faces);
+  }
 });
 
 test('Command or Control with Enter in the comment box sends the answer, and Shift with Enter adds a line', async ({ page }) => {
