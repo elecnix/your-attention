@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
-import { startInbox, type TestInbox } from './inbox.ts';
+import { contrast, startInbox, type TestInbox } from './inbox.ts';
 
 let inbox: TestInbox;
 test.beforeAll(async () => {
@@ -66,20 +66,17 @@ for (const scheme of ['dark', 'light'] as const) {
     const look = (name: string, exact = true) => page.getByRole('button', { name, exact }).first().evaluate((el) => {
       const ctx = document.createElement('canvas').getContext('2d')!;
       const rgb = (color: string) => { ctx.fillStyle = color; ctx.fillRect(0, 0, 1, 1); return [...ctx.getImageData(0, 0, 1, 1).data].slice(0, 3); };
-      const light = (c: number[]) => { const [r, g, b] = c.map((v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4)); return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!; };
       const s = getComputedStyle(el);
-      const [fill, text] = [rgb(s.backgroundColor), rgb(s.color)];
-      const [low, high] = [light(fill), light(text)].sort((a, b) => a - b);
-      return { colors: { fill, text }, contrast: (high! + 0.05) / (low! + 0.05) };
+      return { fill: rgb(s.backgroundColor), text: rgb(s.color) };
     });
     await inbox.openCard(page, 'Pick a release date?');
     const card = await look('Send answer');
-    expect(card.contrast).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(card.fill, card.text)).toBeGreaterThanOrEqual(4.5);
     await page.locator('.q', { hasText: `An HTML card, ${scheme}` }).click();
     await page.locator('iframe.html-card').waitFor();
-    expect((await look('Send answer')).colors).toEqual(card.colors);
+    expect(await look('Send answer')).toEqual(card);
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
     await page.getByRole('button', { name: 'Set a PIN' }).click();
-    expect((await look('Set PIN')).colors).toEqual(card.colors);
+    expect(await look('Set PIN')).toEqual(card);
   });
 }

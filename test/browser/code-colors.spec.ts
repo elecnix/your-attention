@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { expect, test, type Locator } from '@playwright/test';
-import { startInbox, type TestInbox } from './inbox.ts';
+import { contrast, startInbox, type TestInbox } from './inbox.ts';
 
 let inbox: TestInbox;
 test.beforeAll(async () => { inbox = await startInbox(); });
@@ -96,24 +96,22 @@ for (const scheme of ['dark', 'light'] as const) {
     await page.locator('.focus-card .diff-text ins').first().waitFor();
     const seen = await page.locator('.focus-card').evaluate((card) => {
       const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!;
-      const light = (c: number[]) => { const [r, g, b] = c.map((v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4)); return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!; };
       // Paint every ground from the page down to the element, then the text over it.
-      const ratio = (el: Element, color: string) => {
+      const drawn = (el: Element, color: string) => {
         const grounds: string[] = [];
         for (let e: Element | null = el; e; e = e.parentElement) grounds.unshift(getComputedStyle(e).backgroundColor);
-        const paint = (colors: string[]) => { ctx.clearRect(0, 0, 1, 1); for (const c of colors) { ctx.fillStyle = c; ctx.fillRect(0, 0, 1, 1); } return light([...ctx.getImageData(0, 0, 1, 1).data].slice(0, 3)); };
-        const [low, high] = [paint(grounds), paint([...grounds, color])].sort((a, b) => a - b);
-        return (high! + 0.05) / (low! + 0.05);
+        const paint = (colors: string[]) => { ctx.clearRect(0, 0, 1, 1); for (const c of colors) { ctx.fillStyle = c; ctx.fillRect(0, 0, 1, 1); } return [...ctx.getImageData(0, 0, 1, 1).data].slice(0, 3); };
+        return [paint(grounds), paint([...grounds, color])] as [number[], number[]];
       };
-      const out: [string, number][] = [];
+      const out: [string, [number[], number[]]][] = [];
       for (const el of card.querySelectorAll('code, code *')) {
-        if ([...el.childNodes].some((n) => n.nodeType === 3 && n.textContent!.trim())) out.push([`${el.tagName}.${el.className}: ${el.textContent!.slice(0, 20)}`, ratio(el, getComputedStyle(el).color)]);
+        if ([...el.childNodes].some((n) => n.nodeType === 3 && n.textContent!.trim())) out.push([`${el.tagName}.${el.className}: ${el.textContent!.slice(0, 20)}`, drawn(el, getComputedStyle(el).color)]);
       }
-      for (const el of card.querySelectorAll('.diff-row')) out.push([`gutter of ${el.className}`, ratio(el, getComputedStyle(el, '::before').color)]);
+      for (const el of card.querySelectorAll('.diff-row')) out.push([`gutter of ${el.className}`, drawn(el, getComputedStyle(el, '::before').color)]);
       return out;
     });
     expect(seen.length).toBeGreaterThan(20);
-    expect(seen.filter(([, r]) => r < 4.5)).toEqual([]);
+    expect(seen.map(([what, colors]) => [what, contrast(...colors)] as const).filter(([, r]) => r < 4.5)).toEqual([]);
   });
 }
 

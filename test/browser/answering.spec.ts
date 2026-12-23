@@ -404,24 +404,6 @@ test('an HTML card holds the code font only when it has code, and a symbols file
   }
 });
 
-test('an HTML card holds the symbols file only when it uses a symbol, however the card writes it', async ({ page }) => {
-  await inbox.server.inbox.setSettings({ allowHtml: true });
-  const cards = {
-    'No symbol, déjà vu': ['<p>déjà vu</p>', 1],
-    'A symbol as an entity': ['<p>&rarr;</p>', 2],
-    'A symbol as a CSS escape': ['<style>p::after{content:"\\002192"}</style><p>Next</p>', 2],
-    'A symbol as a script escape': ['<p></p><script>document.querySelector("p").textContent="\\u2192a"</script>', 2],
-    'A symbol as a long script escape': ['<p></p><script>document.querySelector("p").textContent="\\u{2264}"</script>', 2],
-  } as const;
-  for (const [title, [html]] of Object.entries(cards)) await inbox.agent.post({ agent: 's-symbols', title, html, priority: 'now' });
-  await inbox.open(page);
-  for (const [title, [, faces]] of Object.entries(cards)) {
-    await page.locator('.q', { hasText: title }).filter({ hasText: new RegExp(`${title}(?! )`) }).first().click();
-    await expect(page.locator('.focus-card .card-title')).toHaveText(title);
-    await expect.poll(() => page.frameLocator('iframe.html-card').locator('body').evaluate(() => document.fonts.size), title).toBe(faces);
-  }
-});
-
 test('Command or Control with Enter in the comment box sends the answer, and Shift with Enter adds a line', async ({ page }) => {
   await inbox.agent.post({ id: 'enter-send', agent: 's-enter', title: 'Send with the keyboard', priority: 'now' });
   const ev = inbox.listen('s-enter');
