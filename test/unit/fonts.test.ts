@@ -1,0 +1,48 @@
+// The page's text font: IBM Plex Sans ExtraLight, in the files IBM publishes, served by the inbox and never from elsewhere.
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { describe, it } from 'node:test';
+
+const ROOT = path.join(import.meta.dirname, '..', '..');
+const read = (file: string) => fs.readFileSync(path.join(ROOT, file), 'utf8');
+const css = read('web/style.css');
+const faces = css.match(/@font-face\s*\{[^}]*\}/g) ?? [];
+const files = fs.readdirSync(path.join(ROOT, 'web/fonts')).filter((f) => f.endsWith('.woff2'));
+
+/** Whether a face's unicode-range covers a character. */
+const covers = (face: string, char: string) => [...(/unicode-range:([^;}]*)/.exec(face)?.[1] ?? '').matchAll(/U\+([0-9A-F]+)(?:-([0-9A-F]+))?/gi)]
+  .some((m) => char.codePointAt(0)! >= parseInt(m[1]!, 16) && char.codePointAt(0)! <= parseInt(m[2] ?? m[1]!, 16));
+
+describe('the text font', () => {
+  it('declares every font file once, by an address on the inbox, and holds the paint for it', () => {
+    assert.deepEqual(faces.map((f) => /url\("fonts\/([^"]+)"\)/.exec(f)?.[1]).sort(), [...files].sort());
+    for (const face of faces) {
+      assert.match(face, /font-family: "IBM Plex Sans"/);
+      assert.match(face, /font-display: block/);
+      // The range keeps a browser from thickening the one weight there is.
+      assert.match(face, /font-weight: 100 900/);
+    }
+    assert.doesNotMatch(css, /url\(["']?(https?:)?\/\//);
+  });
+
+  it('covers French, arrows, math signs, Cyrillic and Greek', () => {
+    for (const char of 'éÉçœŒŸ«»’…€←→↑↓↔≤≥≠≈±×∞√−✓ПриветЖΩλ') assert.ok(faces.some((f) => covers(f, char)), `no face covers ${char}`);
+  });
+
+  it('comes with its license, and the page preloads the Latin file', () => {
+    assert.match(read('web/fonts/LICENSE.txt'), /SIL OPEN FONT LICENSE Version 1\.1/);
+    assert.match(read('web/index.html'), /<link rel="preload" href="fonts\/IBMPlexSans-ExtraLight-Latin1\.woff2" as="font" type="font\/woff2" crossorigin>/);
+  });
+
+  it('sets no text heavier than the body: only code keeps a weight of its own', () => {
+    const heavy = css.split('\n').filter((line) => /font-weight: [3-9]00 !important/.test(line) && !line.includes('--font-code'));
+    assert.deepEqual(heavy, []);
+  });
+
+  it('is in the npm package, license included', () => {
+    const packed = spawnSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], { cwd: ROOT, encoding: 'utf8' });
+    for (const f of [...files, 'LICENSE.txt']) assert.ok(packed.stdout.includes(`web/fonts/${f}`), `${f} is not packed`);
+  });
+});

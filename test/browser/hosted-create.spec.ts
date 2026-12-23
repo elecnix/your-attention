@@ -51,11 +51,16 @@ test('an inbox created on the landing page is sealed at once, and the saved key 
     await route.fulfill({ response: res });
   });
   await page.goto(`${base}/`);
+  const plex = () => page.evaluate(async () => { await document.fonts.ready; return [...document.fonts].some((f) => f.family.includes('IBM Plex Sans') && f.status === 'loaded'); });
+  expect(await plex()).toBe(true);
   await page.getByPlaceholder('Invite code').fill(INVITE);
   await page.getByLabel('Never ask me for a PIN').check();
   await page.getByRole('button', { name: 'Create my inbox' }).click();
   await page.waitForURL(/\/i\/[0-9a-f]{32}\//);
   await page.locator('.bar .pill.on').waitFor();
+  expect(await plex()).toBe(true);
+  const font = await page.request.get(new URL('fonts/IBMPlexSans-ExtraLight-Cyrillic.woff2', page.url()).href);
+  expect(font.headers()['cache-control']).toBe('max-age=86400');
   expect(atCreation?.sealed).toBe(true);
   await expect(page.locator('.bar .sealed-mark')).toBeVisible();
   // The page opened the inbox with the key of its address, and had nothing left to seal.

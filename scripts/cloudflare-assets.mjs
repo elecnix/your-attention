@@ -10,6 +10,8 @@ fs.mkdirSync(path.join(out, 'vendor'), { recursive: true });
 for (const f of fs.readdirSync('web', { withFileTypes: true })) {
   if (f.isFile() && !f.name.endsWith('.d.ts')) fs.copyFileSync(path.join('web', f.name), path.join(out, f.name));
 }
+// The text font and its license.
+fs.cpSync('web/fonts', path.join(out, 'fonts'), { recursive: true });
 const vendor = path.resolve('node_modules/@openuidev/browser-bundle/dist');
 for (const f of fs.readdirSync(vendor)) fs.copyFileSync(path.join(vendor, f), path.join(out, 'vendor', f));
 // The QR encoder the phone link draws with.
