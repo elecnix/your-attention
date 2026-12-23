@@ -75,6 +75,30 @@ test('ignores an answer message from a frame that is not the card', async ({ pag
   expect((await inbox.state()).answers['other-frame']).toBeUndefined();
 });
 
+test('ignores an answer message after a click in another frame on the page', async ({ page }) => {
+  const lines = consoleLines(page);
+  // The card takes the focus and answers again and again once the page's load is long past, with no click of its own.
+  const html = "<input id=i><script>setInterval(function(){if(performance.now()<6500)return;"
+    + "document.getElementById('i').focus();yourAttention.answer({size:'large'},'')},300)</script>";
+  await inbox.agent.post({ id: 'stranger-click', agent: 's-gesture', title: 'Pick a size', html, priority: 'now' });
+  await inbox.open(page);
+  await htmlCardFrame(page);
+  await afterLoad(page);
+  await page.evaluate(() => {
+    const f = document.createElement('iframe');
+    f.id = 'stranger';
+    f.srcdoc = '<button id=b>Somewhere else</button>';
+    document.body.append(f);
+  });
+  const stranger = page.frameLocator('#stranger');
+  await stranger.locator('body').evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  await page.waitForTimeout(5_500);
+  await stranger.locator('#b').click();
+  await expect.poll(() => ignored(lines, 'stranger-click', 'other-frame').length, { timeout: 5_000 }).toBeGreaterThan(0);
+  await page.waitForTimeout(1_000);
+  expect((await inbox.state()).answers['stranger-click']).toBeUndefined();
+});
+
 test('ignores a session link message sent without a user activation', async ({ page }) => {
   const lines = consoleLines(page);
   const focus: string[] = [];
@@ -134,6 +158,23 @@ test('sends an answer message from a click inside the card that follows the pers
   await expect(page.locator('.html-checking')).toHaveText(WAITING);
   await expect.poll(async () => (await inbox.state()).answers['typed'], { timeout: 15_000 }).toEqual(expect.objectContaining({ values: { colour: 'green' }, comment: 'Green, please.' }));
   await expect(page.locator('.html-checking')).toHaveCount(0);
+});
+
+test('a revision of the card clears the waiting line of a message it held', async ({ page }) => {
+  const html = "<button id=b onclick=\"yourAttention.answer({colour:'green'},'')\">Green</button>";
+  await inbox.agent.post({ id: 'revised', agent: 's-gesture', title: 'Pick a colour', html, priority: 'now' });
+  await inbox.open(page);
+  const frame = await htmlCardFrame(page);
+  await afterLoad(page);
+  await page.locator('.html-answer textarea').click();
+  await frame.locator('#b').click();
+  await expect(page.locator('.html-checking')).toHaveText(WAITING);
+  await inbox.agent.post({ id: 'revised', agent: 's-gesture', title: 'Pick a colour', html: '<p>Second version</p>', priority: 'now' });
+  await expect(page.frameLocator('iframe.html-card').locator('p')).toHaveText('Second version');
+  await expect(page.locator('.html-checking')).toHaveCount(0, { timeout: 2_000 });
+  await page.waitForTimeout(5_000);
+  await expect(page.locator('.html-checking')).toHaveCount(0);
+  expect((await inbox.state()).answers['revised']).toBeUndefined();
 });
 
 // This test guards a property the page already had: the page's own toggle decides each approval. It fixes no fault.

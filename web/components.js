@@ -1740,15 +1740,24 @@ if (typeof window !== 'undefined') {
     window.addEventListener(type, () => gesture(), { capture: true, passive: true });
   }
   for (const type of ['load', 'pageshow']) window.addEventListener(type, () => gesture(LOAD_MS), { capture: true, passive: true });
+  // The focus moving into a frame that is not an HTML card, as a click there moves it, counts as a gesture of the page.
+  window.addEventListener('blur', () => setTimeout(() => {
+    const el = document.activeElement;
+    if (el && el !== document.body && !el.classList.contains('html-card')) gesture();
+  }), { capture: true, passive: true });
 }
+/** Whether the card's frame is the only frame on the page, so that only a gesture inside it can explain the activation. */
+const onlyFrame = (frame) => window.frames.length === 1 && window.frames[0] === frame?.contentWindow;
 /** Why the page drops a message of this frame, or null when the message follows a gesture inside it: `not-active` when the
- * page holds no user activation, `no-focus` when the card's frame does not hold the focus, and `page-activation` when the
- * activation ran out with the page's own. It answers at once, or when the page's own activation ends, and calls `onWait`
+ * page holds no user activation, `no-focus` when the card's frame does not hold the focus, `other-frame` when the page has
+ * another frame, whose gestures activate the page too, and `page-activation` when the activation ran out with the page's
+ * own. It answers at once, or when the page's own activation ends, and calls `onWait`
  * when it has to wait. The wait is what remains of that activation, so a second message waits no longer than the first. */
 export function frameGesture(frame, onWait) {
   if (!navigator.userActivation?.isActive) return Promise.resolve('not-active');
   if (document.activeElement !== frame) return Promise.resolve('no-focus');
   const active = () => {
+    if (!onlyFrame(frame)) return 'other-frame';
     const wait = pageGestureAt + ACTIVATION_MS - performance.now();
     if (wait > 0) { onWait?.(); return new Promise((resolve) => setTimeout(() => resolve(active()), wait)); }
     return navigator.userActivation?.isActive ? null : 'page-activation';
@@ -1836,7 +1845,8 @@ export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, onForward
       });
     };
     window.addEventListener('message', listen);
-    return () => { live = false; window.removeEventListener('message', listen); };
+    // A held message of this version is dropped, so its waiting line goes with it.
+    return () => { live = false; setChecking(0); window.removeEventListener('message', listen); };
   }, [card.id, card.version]);
   const allow = (on) => { setAlways(on); setAllowHtml(on); };
   // Send answer takes what the frame's form holds, or nothing when the frame is hidden or does not reply.
