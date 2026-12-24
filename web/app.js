@@ -80,8 +80,8 @@ export function App() {
   // The approval sentences the person edited, by card and index. A revision turns the approval off and leaves the edit in
   // its field, beside what the agent asks for now.
   const [approvalEdits, setApprovalEdits] = React.useState(() => store.get('approvalEdits') || {});
-  // Whether a passkey prompt for an approval is open.
-  const signingRef = React.useRef(false);
+  // The answer whose passkey prompt is open, or null.
+  const signingRef = React.useRef(null);
   // GET /v1/state sends card summaries. The whole card on screen, and the one after it, come from GET /v1/cards/<id>.
   const [, setLoaded] = React.useState(0);
   const detailsRef = React.useRef(null);
@@ -930,6 +930,7 @@ export function App() {
   // Dismiss closes the card without telling the agent, and the inbox keeps what the person had on screen as a draft that
   // only the owner reads. The card leaves the queue for Sent, as an answer does.
   const dismiss = async (c, values, comment) => {
+    withdrawPrompt(c.id);
     const res = await api(`${BASE}v1/cards/${c.id}/dismiss`, { values, comment });
     if (!res.ok) return;
     store.del(`draft:${c.id}:${c.version}`);
@@ -942,7 +943,8 @@ export function App() {
     answered(c.id);
   };
   const picksOf = (c) => approvalPicks[`${c.id}:${c.version}`] || {};
-  const toggleApproval = (c, i, on) => { begin(c); if (on) readCarrier(c); setPick(c, i, on); };
+  const APPROVAL_CHANGED = 'you changed the approval while its passkey prompt was open. Send the answer again';
+  const toggleApproval = (c, i, on) => { withdrawPrompt(c.id, APPROVAL_CHANGED); begin(c); if (on) readCarrier(c); setPick(c, i, on); };
   const setPick = (c, i, on) => setApprovalPicks((all) => {
     const next = { ...all, [`${c.id}:${c.version}`]: { ...(all[`${c.id}:${c.version}`] || {}), [i]: on } };
     store.set('approvalPicks', JSON.stringify(next));
@@ -955,6 +957,7 @@ export function App() {
   });
   // An emptied sentence turns its approval off, so words typed after it wait for a click of their own.
   const editApproval = (c, i, pane, text) => {
+    withdrawPrompt(c.id, APPROVAL_CHANGED);
     changeEdits((all) => ({ ...all, [c.id]: { ...all[c.id], [i]: { pane, text } } }));
     if (!text.trim()) toggleApproval(c, i, false);
   };
@@ -979,6 +982,7 @@ export function App() {
   // session alone: then the answer stays, and the card goes without it.
   const answerStays = (c) => holdsSealedField(c) || (!c.closed && Object.values(picksOf(c)).some(Boolean)) || (secretMarks[c.id] || []).length > 0;
   const passOn = (c, mode, values, comment) => {
+    withdrawPrompt(c.id, 'you chose to pass the card on while its passkey prompt was open. Send the answer again if you still want to');
     const stays = answerStays(c);
     const images = pastedImages.payload(c.id);
     const comments = readRemarks(c.id);
@@ -1007,24 +1011,56 @@ export function App() {
     refreshSoonRef.current();
   };
 
+  // What an open passkey prompt belongs to: the card as it stood at the click, and what the answer says. What the person
+  // does to that card next replaces the answer that waits, so it withdraws the prompt.
+  const standing = (id) => {
+    const { cards, answers, states } = stateRef.current;
+    const c = cards.find((x) => x.id === id);
+    return JSON.stringify([c && c.version, c && c.agent, states[id] === 'closed', answers[id] && answers[id].savedAt]);
+  };
+  const saysWhy = (id, why) => setAnswerErrors((all) => ({ ...all, [id]: why }));
+  const withdrawPrompt = (id, why) => {
+    const open = signingRef.current;
+    if (!open || open.id !== id || open.abort.signal.aborted) return;
+    open.abort.abort();
+    if (why) saysWhy(id, why);
+  };
+
   // An approval that a carrier types goes out signed. The passkey signs before the card leaves the screen, over the values
-  // this answer sends, so an edit made after the click is in neither. A prompt the person cancelled sends nothing: it
-  // answers null, and the card stays with the reason. A second click while the prompt is open does nothing.
-  const signed = async (c, approved) => {
+  // this answer sends. `said` is the whole answer, so a second click on the same answer does nothing, while another answer
+  // to the card replaces the one that waits. It answers null when nothing goes: the person cancelled the prompt, or did
+  // something else with the card, or the card changed.
+  const signed = async (c, approved, said) => {
+    const what = JSON.stringify([said, approved]);
+    const waiting = signingRef.current;
+    if (waiting && waiting.id === c.id) {
+      if (waiting.what === what && !waiting.abort.signal.aborted) return null;
+      withdrawPrompt(c.id);
+    }
     if (!Object.values(approved).some(Boolean)) return {};
-    if (signingRef.current) return null;
-    signingRef.current = true;
-    try {
+    if (waiting && waiting.id !== c.id && !waiting.abort.signal.aborted) {
+      saysWhy(c.id, `the passkey prompt of “${waiting.title}” is still open. Finish or cancel it, then send this answer again`);
+      return null;
+    }
+    const mine = { id: c.id, title: c.title, what, abort: new AbortController() };
+    const before = standing(c.id);
+    signingRef.current = mine;
+    mine.done = (async () => {
+      // A browser opens one prompt at a time, so this one waits until the withdrawn one is gone.
+      if (waiting) await waiting.done;
       // A result says which version it describes. A patch of the pull requests alone carries it to the new version, so a
       // sentence typed before one needs no passkey again, while a revision that asks again does.
       const last = detail && detail.card && detail.card.id === c.id && detail.answer;
-      return await signApprovals(c, approved, last ? (last.approvalResults || []).map((r) => (r && (r.version ?? last.version) === c.version ? r : null)) : undefined);
-    } catch (e) {
-      setAnswerErrors((all) => ({ ...all, [c.id]: String(e.message || e) }));
-      return null;
-    } finally {
-      signingRef.current = false;
-    }
+      const results = last ? (last.approvalResults || []).map((r) => (r && (r.version ?? last.version) === c.version ? r : null)) : undefined;
+      return signApprovals(c, approved, results, mine.abort.signal);
+    })().then((approvals) => ({ approvals }), (e) => ({ why: String((e && e.message) || e) }));
+    const { approvals, why } = await mine.done;
+    if (signingRef.current === mine) signingRef.current = null;
+    if (mine.abort.signal.aborted) return null;
+    if (why) saysWhy(c.id, why);
+    else if (standing(c.id) !== before) saysWhy(c.id, 'the card changed while its passkey prompt was open. Read it again, then send your answer');
+    else return approvals;
+    return null;
   };
 
   async function onAction(c, ev) {
@@ -1036,7 +1072,7 @@ export function App() {
     if (c.kind === 'blocked' && ev.humanFriendlyMessage !== 'send answer') return openSession(`v1/cards/${c.id}/open`, {}).then(openFailed(c.id));
     // Approvals on a closed card are never sent, so an answer to one carries none.
     const approved = c.closed ? {} : approvalValues(c, picksOf(c), approvalEdits[c.id]);
-    const approvals = await signed(c, approved);
+    const approvals = await signed(c, approved, [picked, comment]);
     if (!approvals) return;
     // The next card opens now, and the answer goes behind it. Nothing the page draws reads the reply.
     const entry = sendCard(c);
@@ -1378,8 +1414,8 @@ export function App() {
           onForward: offersForward(current) ? (values, comment) => passOn(current, 'forward', values, comment) : undefined,
           onHandOver: offersHandOver(current) ? (values, comment) => passOn(current, 'hand-over', values, comment) : undefined, allowed: !!(state.settings && state.settings.allowHtml), onAnswer: async (values, comment, { fromFrame = false } = {}) => {
           // The page sends an approval with its own Send answer, so a frame's answer has none and asks for no passkey.
-          const approved = approvalValues(current, fromFrame ? {} : picksOf(current), approvalEdits[current.id]);
-          const approvals = await signed(current, approved);
+          const approved = approvalValues(current, fromFrame || current.closed ? {} : picksOf(current), approvalEdits[current.id]);
+          const approvals = await signed(current, approved, [values, comment]);
           if (!approvals) return false;
           const images = pastedImages.payload(current.id);
           const comments = readRemarks(current.id);
