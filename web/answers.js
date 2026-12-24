@@ -594,7 +594,7 @@ export function anchoredQuote(c) {
   return `${before}{==${quote}==}${after}`;
 }
 
-const FIELD_WORDS = { title: 'the title', text: 'the text', recommendation: 'the recommendation', body: 'the body' };
+const FIELD_WORDS = { title: 'the title', text: 'the text', recommendation: 'the recommendation', body: 'the body', html: 'the HTML page' };
 const BLOCK_WORDS = { heading: 'in a heading', list: 'in a list', code: 'in a code block' };
 
 /** Where a remark is on the card, in words: the part of the card, the heading above it, and its block, with the row and

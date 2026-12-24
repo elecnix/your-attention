@@ -3738,7 +3738,7 @@ export class Inbox {
     // An answer this inbox could not carry out is refused before anything runs, such as a remote approval with no signed value.
     const closedByAgent = !handOver && agentClosed(posted) && !!posted.closed;
     for (const c of this.capabilities) c.check?.(posted, values, { answer: { version, late: closedByAgent }, before: this.store.get<Answer>('answers', id), by: input.by, sealed: input.sealed, machine: this.machine });
-    // The remarks on selected text come with the answer that carries them, in the order the person sent them. A remark
+    // The remarks on selected text come with the answer that carries them, in card order. A remark
     // never reaches storage without the quote it is about, since the quote is what says which words it answers.
     const anchored = anchoredComments(input.comments, (posted.attachments ?? []).map((a) => a.name));
     if (input.images !== undefined && !Array.isArray(input.images)) throw new InboxError(400, 'images must be a list');
@@ -6347,8 +6347,14 @@ function anchoredComments(v: unknown, files: readonly string[] = []): AnchoredCo
     const prefix = tailOf(context(o['prefix']), MAX_ANCHORED_CONTEXT_CHARS);
     const suffix = headOf(context(o['suffix']), MAX_ANCHORED_CONTEXT_CHARS);
     const where = o['where'] === undefined ? undefined : remarkPlace(o['where'], `${at}: where`, files);
+    // The page can't see inside the frame of an HTML card, so these could only be words the person never read.
+    if (where?.field === 'html' && (prefix || suffix || where.under !== undefined || where.kind !== undefined)) throw new InboxError(400, `${at}: a remark on the HTML page takes no prefix, suffix, under or kind`);
     return { ...cut, ...(prefix ? { prefix } : {}), ...(suffix ? { suffix } : {}), ...(where ? { where } : {}), text };
   });
+  // One list in card order: the card's own words, then its HTML page, then each attachment. The sort is stable, so the
+  // remarks on one surface keep the order they came in.
+  const surface = ({ where }: AnchoredComment): number => (where?.file !== undefined ? 2 + files.indexOf(where.file) : where?.field === 'html' ? 1 : 0);
+  out.sort((a, b) => surface(a) - surface(b));
   return out.length ? out : undefined;
 }
 
@@ -6414,7 +6420,7 @@ function remarkPlace(v: unknown, at: string, files: readonly string[]): RemarkPl
     return n;
   };
   const field = words('field', MAX_PLACE_FIELD_CHARS);
-  if (!field || !/^[\w.:-]+$/.test(field)) throw new InboxError(400, `${at}.field must name the part of the card: title, text, recommendation, body, or the name of a form or a field`);
+  if (!field || !/^[\w.:-]+$/.test(field)) throw new InboxError(400, `${at}.field must name the part of the card: title, text, recommendation, body, html, or the name of a form or a field`);
   const kind = o['kind'];
   if (kind !== undefined && (typeof kind !== 'string' || !PLACE_KINDS.has(kind))) throw new InboxError(400, `${at}.kind must be one of ${[...PLACE_KINDS].join(', ')}`);
   const place: RemarkPlace = { field };

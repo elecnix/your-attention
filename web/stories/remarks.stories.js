@@ -2,7 +2,7 @@
 // underline under the words each remark quotes, and the list that holds a remark whose words the card no longer says. The selection story selects its phrase the way a person does, so
 // the icon is drawn by the page's own code rather than placed by hand.
 import { AnchorForm, AnchorList, Anchors, writeRemarks } from '../remarks.js';
-import { ClosedCard, LinkedText } from '../components.js';
+import { ClosedCard, HtmlCard, LinkedText } from '../components.js';
 import { h } from '../env.js';
 import { mount } from './render.js';
 
@@ -134,4 +134,23 @@ export const OnAClosedCard = {
     open: true, onNext: () => {},
   }, h('div', null, cardHead(), h(LinkedText, { text: TEXT, diagrams: false }),
     h(AnchorList, { list: TWO_REMARKS, head: 'Your 2 comments on the text, waiting with the answer', onRemove: () => {} })))),
+};
+
+const HTML_REMARKS = [
+  { quote: 'Start with three regions on Monday.', where: { field: 'html' }, text: 'Two is enough for the first week.' },
+  { quote: 'Then add the other nine.', where: { field: 'html' }, text: 'After the on-call rotation is staffed.' },
+];
+const htmlStory = (id, sent) => h('div', null, ...cardHead('Which rollout?'), h(HtmlCard, {
+  card: { id, title: 'Which rollout?', agent: 'claude:demo', kind: 'ask', priority: 'now', version: 1, html: '<h2>Rollout</h2><p>Start with three regions on Monday.</p><p>Then add the other nine.</p>' },
+  allowed: true, onAnswer: async () => true, remarks: { enabled: true, ...(sent ? { sent } : {}) },
+}));
+
+/** Two remarks on words inside an HTML card's frame, waiting under it, with the page's button on the frame's edge. */
+export const RemarksOnTheHtmlPage = {
+  render: () => { writeRemarks('story-remarks-html', HTML_REMARKS); return mount(htmlStory('story-remarks-html')); },
+};
+
+/** The same two once the answer carried them. */
+export const RemarksSentOnTheHtmlPage = {
+  render: () => { writeRemarks('story-remarks-html-sent', []); return mount(htmlStory('story-remarks-html-sent', HTML_REMARKS)); },
 };
