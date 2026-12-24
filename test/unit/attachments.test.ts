@@ -2,6 +2,7 @@
 // two of them hears about, and what a refused post leaves in the file store.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { namedAttachments, plannedAttachments } from '../../src/core/attachments.ts';
 import { Inbox, InboxError, MIN_FILE_CHARGE, type Caller } from '../../src/core/inbox.ts';
 import { MemoryBlobs, MemoryStorage } from '../../src/core/storage.ts';
 import type { NewAttachment, NewCard } from '../../src/core/types.ts';
@@ -71,11 +72,46 @@ describe('the attachments of a revision', () => {
     assert.equal(keys.size, 1);
   });
 
+  it('may come from the owner, on a card another client posted', async () => {
+    const { inbox, post } = setup();
+    await post([{ src: 'https://example.com/a.png' }]);
+    const owner: Caller = { token: 'o', role: 'owner' };
+    assert.equal((await post([{ src: 'https://example.com/b.png' }], {}, owner)).attachments?.[0]?.name, 'b.png');
+    assert.equal(inbox.postCard(owner, { id: 'c1', agent: 's1', title: 'q', attachments: [{ src: 'https://example.com/c.png' }] }).attachments?.[0]?.name, 'c.png');
+  });
+
   it('are gone after an empty list', async () => {
     const { inbox, post } = setup();
     await post([text('one', 'one.txt')]);
     assert.equal((await post([])).attachments, undefined);
     assert.equal(inbox.getCard('c1').attachments, undefined);
+  });
+});
+
+describe('the attachments a card would store, read before it is sent', () => {
+  it('have the name and the type the inbox would give them, and leave out what it would refuse', () => {
+    const ref = { id: 'c1.0.aa', name: 'kept.pdf', type: 'application/pdf' };
+    const planned = plannedAttachments([
+      { src: '', ref },
+      text('one'),
+      text('two', 'a/b.md'),
+      { src: 'https://example.com/plan.md' },
+      { src: 'https://example.com/asset', type: 'image/PNG' },
+      { src: 'https://' },
+      null as unknown as NewAttachment,
+    ]);
+    assert.deepEqual(planned, [
+      ref,
+      { name: 'attachment-2', type: 'text/plain' },
+      { name: 'a_b.md', type: 'text/plain' },
+      { name: 'plan.md', type: 'text/markdown' },
+      { name: 'asset', type: 'image/png' },
+    ]);
+  });
+
+  it('take the type of their name when the stored type says nothing', () => {
+    assert.deepEqual(namedAttachments([{ name: 'a.PNG', type: 'application/octet-stream' }, { name: 'b.png', type: 'text/plain' }, { name: 'c.zip' }]),
+      [{ name: 'a.PNG', type: 'image/png' }, { name: 'b.png', type: 'text/plain' }, { name: 'c.zip', type: 'application/octet-stream' }]);
   });
 });
 
