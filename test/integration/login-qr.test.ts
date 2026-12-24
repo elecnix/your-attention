@@ -6,7 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import type { Storage } from '../../src/core/storage.ts';
-import { runCli, start, until } from './harness.ts';
+import { wholeLine } from '../whole-line.ts';
+import { runCli, start } from './harness.ts';
 
 /** The long code of a sign-in link, which is the part that signs a device in. */
 const CODE = /#signin=([0-9a-f]{32})/;
@@ -72,9 +73,9 @@ describe('the sign-in link a terminal prints', () => {
       if (process.platform === 'win32') return;
       const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-opener-'));
       const opened = path.join(bin, 'opened');
-      for (const name of ['xdg-open', 'open']) fs.writeFileSync(path.join(bin, name), `#!/bin/sh\nprintf %s "$1" > ${opened}\n`, { mode: 0o755 });
+      for (const name of ['xdg-open', 'open']) fs.writeFileSync(path.join(bin, name), `#!/bin/sh\nprintf '%s\\n' "$1" > '${opened}'\n`, { mode: 0o755 });
       await runCli({ ...env, PATH: `${bin}:${process.env['PATH'] ?? ''}` }, 'open');
-      const target = await until(() => (fs.existsSync(opened) ? fs.readFileSync(opened, 'utf8') : undefined), 5000);
+      const target = (await wholeLine(opened)).trim();
       const openedUrl = new URL(target);
       assert.match(openedUrl.hostname, /^(127\.0\.0\.1|localhost|\[::1\])$/, `${target} is a loopback address, which a browser treats as a secure context`);
       assert.equal(openedUrl.port, new URL(h.server.url).port);

@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { describe, it } from 'node:test';
+import { wholePid } from '../whole-line.ts';
 
 const RUNNER = path.join(import.meta.dirname, '..', '..', 'bin', 'claude-plugin-runner.js');
 
@@ -34,9 +35,7 @@ describe('the plugin runner when its hook is killed', { skip: process.platform =
       runner.stdout?.resume();
       runner.stderr?.resume();
       // Wait until the runner has started its command, then kill the hook the way Claude Code does at its timeout.
-      for (let i = 0; i < 100 && !fs.existsSync(pidFile); i += 1) await wait(50);
-      assert.ok(fs.existsSync(pidFile), 'the runner started the command');
-      started = Number(fs.readFileSync(pidFile, 'utf8').trim());
+      started = await wholePid(pidFile);
       const at = Date.now();
       runner.kill('SIGTERM');
       const code = await new Promise<number | null>((resolve) => { runner!.on('exit', (c) => resolve(c)); });
@@ -48,7 +47,7 @@ describe('the plugin runner when its hook is killed', { skip: process.platform =
     } finally {
       runner?.kill('SIGKILL');
       // The pid file is the only handle on the command, so read it even when the case failed before it did.
-      if (!started) { try { started = Number(fs.readFileSync(pidFile, 'utf8').trim()); } catch { /* never started */ } }
+      if (!started) { try { started = await wholePid(pidFile, 0); } catch { /* never started */ } }
       if (started) { try { process.kill(started, 'SIGKILL'); } catch { /* already gone */ } }
       fs.rmSync(dir, { recursive: true, force: true });
     }
