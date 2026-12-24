@@ -70,21 +70,36 @@ test('the next card draws in the same frame as the click, before the answer come
   await inbox.agent.post({ id: 'frame-two', agent: 's-latency', title: 'The card that comes next', priority: 'now' });
   await inbox.open(page);
   await openCard(page, 'The card that goes');
-  // A host that takes half a second. Nothing the page draws waits for it.
+  // A host that answers only when the test lets it, after the next card is on screen. Nothing the page draws waits for it.
+  let release = () => {};
+  const held = new Promise<void>((done) => { release = done; });
   await page.route('**/v1/cards/*/answer', async (route) => {
-    await new Promise((done) => setTimeout(done, 500));
+    await held;
     await route.continue();
   });
+  // The CPU time of the page's main thread, which does not grow while a CPU quota holds the process back.
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Performance.enable', { timeDomain: 'threadTicks' });
+  const cpuMs = async () => (await cdp.send('Performance.getMetrics')).metrics.find((x) => x.name === 'TaskDuration')!.value * 1000;
+  const before = await cpuMs();
   await page.getByRole('button', { name: 'Send answer' }).click();
   await expect(page.locator('.card-title')).toHaveText('The card that comes next');
+  const cpu = (await cpuMs()) - before;
   const m = await marks(page);
   const at = titleAt(m, 'The card that comes next');
+  // For the log of a run on another machine, whose CPU may be slower than the one the limit below was measured on.
+  console.log(`page CPU to draw the next card: ${cpu.toFixed(0)} ms`);
   // The next card arrives within two frames of the click, which is one draw of the page.
   expect(framesBetween(m, m.click!, at)).toBeLessThanOrEqual(2);
-  expect(at - m.click!).toBeLessThan(100);
+  // And the page does little work to draw it: 47 to 70 ms of CPU on the machine this was measured on, both at full speed and at a quarter of one CPU.
+  // A page that first does 200 ms of work of its own comes to about 260 ms, and it can draw no frame to count meanwhile.
+  expect(cpu).toBeLessThan(150);
+  // It reads no state first either: the card comes from what the page already holds.
+  expect(m.states.filter((t) => t > m.click! && t <= at)).toEqual([]);
   // And the answer has not come back yet: the page draws from what it already has.
   expect(m.answerEnd).toBeUndefined();
-  // This test lets the delayed answer finish before it ends, so it never lands in the inbox a later test reads.
+  // The test lets the held answer finish before it ends, so it never lands in the inbox a later test reads.
+  release();
   await expect.poll(async () => (await inbox.detail('frame-one')).answer?.savedAt ?? 0).toBeGreaterThan(0);
 });
 

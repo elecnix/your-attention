@@ -16,7 +16,7 @@ test.afterAll(async () => { await inbox.close(); });
 async function readQr(page: Page): Promise<string | undefined> {
   const svg = page.locator('.qr svg');
   await expect(svg).toBeVisible();
-  const { width, height, data } = await svg.evaluate(async (el) => {
+  const { width, height, pixels } = await svg.evaluate(async (el) => {
     const img = new Image();
     img.src = `data:image/svg+xml,${encodeURIComponent(new XMLSerializer().serializeToString(el))}`;
     await img.decode();
@@ -25,9 +25,14 @@ async function readQr(page: Page): Promise<string | undefined> {
     const g = canvas.getContext('2d')!;
     g.imageSmoothingEnabled = false;
     g.drawImage(img, 0, 0, 400, 400);
-    return { width: 400, height: 400, data: [...g.getImageData(0, 0, 400, 400).data] };
+    // The 640,000 channel values go back as one base64 string: as an array of numbers, serialising them alone
+    // took half of the test's time on a slow machine.
+    const rgba = g.getImageData(0, 0, 400, 400).data;
+    let bytes = '';
+    for (let i = 0; i < rgba.length; i += 0x8000) bytes += String.fromCharCode(...rgba.subarray(i, i + 0x8000));
+    return { width: 400, height: 400, pixels: btoa(bytes) };
   });
-  return jsQR(Uint8ClampedArray.from(data), width, height)?.data;
+  return jsQR(new Uint8ClampedArray(Buffer.from(pixels, 'base64')), width, height)?.data;
 }
 
 /** The code the QR shows at this instant, or undefined while the dialog has removed the old one and not drawn its successor. */
