@@ -6,11 +6,12 @@ import type { NewAttachment } from './types.ts';
 
 const MAX_ATTACHMENTS = 10;
 
-const TYPES_BY_EXTENSION: Record<string, string> = {
+/** A Map, because an extension comes from an agent, and an object would answer `constructor` with one of its own members. */
+const TYPES_BY_EXTENSION = new Map(Object.entries({
   png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', pdf: 'application/pdf',
   md: 'text/markdown', markdown: 'text/markdown', txt: 'text/plain', log: 'text/plain', csv: 'text/csv', json: 'application/json',
   html: 'text/html', htm: 'text/html',
-};
+}));
 
 /** Refuses what is not a list, and a list longer than a card takes. */
 export function checkAttachmentCount(files: unknown): asserts files is NewAttachment[] {
@@ -51,7 +52,7 @@ export function namedAttachments(files: { name: string; type?: string }[]): { na
 
 /** The type of a file by its extension, or application/octet-stream for an extension the inbox does not know. */
 export function typeFromName(name: string): string {
-  return TYPES_BY_EXTENSION[name.split('.').pop()?.toLowerCase() ?? ''] ?? 'application/octet-stream';
+  return TYPES_BY_EXTENSION.get(name.split('.').pop()?.toLowerCase() ?? '') ?? 'application/octet-stream';
 }
 
 /** A file's type, or the type its name gives when an agent sent it as application/octet-stream. */

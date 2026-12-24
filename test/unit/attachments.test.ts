@@ -2,7 +2,7 @@
 // two of them hears about, and what a refused post leaves in the file store.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { namedAttachments, plannedAttachments } from '../../src/core/attachments.ts';
+import { namedAttachments, plannedAttachments, typeFromName } from '../../src/core/attachments.ts';
 import { Inbox, InboxError, MIN_FILE_CHARGE, type Caller } from '../../src/core/inbox.ts';
 import { MemoryBlobs, MemoryStorage } from '../../src/core/storage.ts';
 import type { NewAttachment, NewCard } from '../../src/core/types.ts';
@@ -119,6 +119,27 @@ describe('the attachments a card would store, read before it is sent', () => {
   it('take the type of their name when the stored type says nothing', () => {
     assert.deepEqual(namedAttachments([{ name: 'a.PNG', type: 'application/octet-stream' }, { name: 'b.png', type: 'text/plain' }, { name: 'c.zip' }]),
       [{ name: 'a.PNG', type: 'image/png' }, { name: 'b.png', type: 'text/plain' }, { name: 'c.zip', type: 'application/octet-stream' }]);
+  });
+});
+
+describe('a file whose extension is the name of an object member', () => {
+  const OCTET = 'application/octet-stream';
+  const names = ['notes.constructor', 'notes.__proto__'];
+
+  it('has the type of any extension the inbox does not know', () => {
+    assert.deepEqual(names.map(typeFromName), [OCTET, OCTET]);
+  });
+
+  it('is stored with that type when the card gives its address', () => {
+    const { inbox } = setup();
+    const card = inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'q', attachments: names.map((name) => ({ src: 'https://example.com/f', name })) });
+    assert.deepEqual(card.attachments?.map((f) => f.type), [OCTET, OCTET]);
+  });
+
+  it('is stored with that type when the card carries its bytes', async () => {
+    const { post } = setup();
+    const card = await post(names.map((name) => ({ src: 'data:application/octet-stream;base64,eA==', name })));
+    assert.deepEqual(card.attachments?.map((f) => f.type), [OCTET, OCTET]);
   });
 });
 
