@@ -16,6 +16,7 @@ import { homeDir, readHome, writePrivate } from './node/home.ts';
 import { ensureKek, OTP_KEK_FILE, readKek } from './node/otp-keys.ts';
 import { browserAddress, reachableAddress, selfAddress } from './node/addresses.ts';
 import { choosePin, httpPinApi, offerPin, terminal } from './node/pin-prompt.ts';
+import { HAND_OFF_ADVICE, handOff } from './node/open-handoff.ts';
 import { NOTICE, askYesNo, queryUsage, summarize } from './node/telemetry.ts';
 import { keepEvent, unackedNotice, watchLine } from './watch.ts';
 import { versionLine } from './core/version.ts';
@@ -876,7 +877,6 @@ switch (command) {
     // This machine opens its own address: a browser on it reaches the inbox at the loopback name even where the
     // computer's `.local` name does not resolve.
     const opener = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'explorer' : 'xdg-open';
-    execFile(opener, [own]);
     if (signIn.sealed) console.log(OPEN_SEALED);
     // A server.json written before the file recorded its host cannot say whether the page is a secure context. The
     // command says so, because a secret field is often why the person came. A machine that runs no inbox has no such
@@ -887,6 +887,12 @@ switch (command) {
         if (!selfAddress(new URL(own).hostname)) console.error('The inbox records no host, because it started before that record existed, so the page opens at its network address and cannot seal a secret. Run `your-attention stop` and then `your-attention start`: an inbox bound to every interface then opens a page that can, while one bound to a single interface keeps this address.');
       } catch { /* an address the opener still takes, and no note to give about it */ }
     }
+    // The opener gets a one-time address on this computer, which leads to `own`: every user can read its arguments.
+    const handed = await handOff(own, (address, failed) => execFile(opener, [address], (err) => {
+      // explorer ends with status 1 after it opened the address, so there only a failure to start counts.
+      if (err && (process.platform !== 'win32' || typeof err.code === 'string')) failed();
+    }));
+    if (handed !== 'sent') fail(`${HAND_OFF_ADVICE[handed]} Run \`your-attention open --link\` and open the link it prints.`);
     break;
   }
   case 'tui': {

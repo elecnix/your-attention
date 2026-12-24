@@ -7,24 +7,27 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import { fakeBrowser, type FakeBrowser } from './fake-browser.ts';
 import { ROOT, startServe, stopAndRemove } from './harness.ts';
 
 const CLI = ['--disable-warning=ExperimentalWarning', path.join(ROOT, 'src/cli.ts')];
 
-/** A home for one command, and an opener in place of the platform's that records the address it receives. */
-function sandbox(): { home: string; env: NodeJS.ProcessEnv; record: string; path: string } {
+/** A home for one command, and a browser in place of the platform's. */
+function sandbox(): { home: string; env: NodeJS.ProcessEnv; browser: FakeBrowser } {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-open-'));
   const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home, YOUR_ATTENTION_HOME: path.join(home, '.your-attention') };
   // A test may not write anything into this machine's own configuration, and the address it opens must not stray there either.
   delete env['XDG_CONFIG_HOME'];
   const bin = path.join(home, 'bin');
-  const record = path.join(home, 'opened');
-  fs.mkdirSync(bin, { recursive: true });
-  for (const name of ['xdg-open', 'open']) fs.writeFileSync(path.join(bin, name), `#!/bin/sh\nprintf '%s' "$1" > '${record}'\n`, { mode: 0o755 });
-  return { home, env: { ...env, PATH: `${bin}${path.delimiter}${process.env['PATH'] ?? ''}` }, record, path: bin };
+  const browser = fakeBrowser(bin);
+  return { home, env: { ...env, PATH: `${bin}${path.delimiter}${process.env['PATH'] ?? ''}` }, browser };
 }
 
-const opened = (record: string): string => fs.readFileSync(record, 'utf8');
+/** The address the browser reached, after the check that the sign-in code stayed out of the opener's arguments. */
+const opened = (browser: FakeBrowser): string => {
+  assert.doesNotMatch(browser.args() ?? '', /signin=/, 'the sign-in code is in the arguments of the opener');
+  return browser.reached() ?? '';
+};
 
 /** Run a command without blocking this process, which has to answer the stub a test hands the command. */
 const runAsync = (env: NodeJS.ProcessEnv, ...args: string[]): Promise<{ status: number; stdout: string; stderr: string }> => new Promise((resolve) => {
@@ -35,7 +38,7 @@ const lanOf = (): string | undefined => Object.values(os.networkInterfaces()).fl
 
 describe('your-attention open', () => {
   it('opens the loopback name when the inbox is bound to every interface', { skip: process.platform === 'win32' }, async (t) => {
-    const { home, env, record } = sandbox();
+    const { home, env, browser } = sandbox();
     // A published network address is what made the page insecure: the file names the address another machine opens.
     const { child, url } = await startServe(env, home, { host: '0.0.0.0' });
     try {
@@ -44,7 +47,7 @@ describe('your-attention open', () => {
       assert.equal((JSON.parse(fs.readFileSync(path.join(env['YOUR_ATTENTION_HOME']!, 'server.json'), 'utf8')) as { host?: string }).host, '0.0.0.0');
       const run = spawnSync(process.execPath, [...CLI, 'open'], { env, encoding: 'utf8' });
       assert.equal(run.status, 0, run.stderr);
-      const address = opened(record);
+      const address = opened(browser);
       assert.match(address, /^http:\/\/127\.0\.0\.1:\d+\/#signin=/, `open handed the browser ${address}, which is not a secure context`);
       const at = async (base: string) => ((await (await fetch(`${base}/v1/info`)).json()) as { id?: string }).id;
       assert.equal(await at(new URL(address).origin), await at(url));
@@ -54,7 +57,7 @@ describe('your-attention open', () => {
   });
 
   it('keeps the published address, and says why, when the file records no host', { skip: process.platform === 'win32' }, async (t) => {
-    const { home, env, record } = sandbox();
+    const { home, env, browser } = sandbox();
     const { child, url } = await startServe(env, home, { host: '0.0.0.0' });
     try {
       if (/^https?:\/\/(localhost|127\.\d+\.\d+\.\d+|\[::1\]):/.test(url)) { t.skip(`this machine has no network address of its own, so ${url} is already loopback`); return; }
@@ -66,14 +69,14 @@ describe('your-attention open', () => {
       const run = spawnSync(process.execPath, [...CLI, 'open'], { env, encoding: 'utf8' });
       assert.equal(run.status, 0, run.stderr);
       assert.match(run.stderr, /records no host/);
-      assert.ok(opened(record).startsWith(`${url}/#signin=`), `open handed the browser ${opened(record)}, not the published address`);
+      assert.ok(opened(browser).startsWith(`${url}/#signin=`), `open handed the browser ${opened(browser)}, not the published address`);
     } finally {
       await stopAndRemove(child, home);
     }
   });
 
   it('reaches a :: bind on the IPv4 loopback, which is what it hands out', { skip: process.platform === 'win32' }, async (t) => {
-    const { home, env, record } = sandbox();
+    const { home, env, browser } = sandbox();
     // `serve` asks for a dual-stack socket when it binds `::`, so the IPv4 loopback reaches the same inbox.
     const { child, url } = await startServe(env, home, { host: '::' });
     try {
@@ -84,7 +87,7 @@ describe('your-attention open', () => {
       assert.equal(await idOf(`http://127.0.0.1:${file.port}`), await idOf(url));
       const run = spawnSync(process.execPath, [...CLI, 'open'], { env, encoding: 'utf8' });
       assert.equal(run.status, 0, run.stderr);
-      assert.match(opened(record), new RegExp(`^http://127\\.0\\.0\\.1:${file.port}/#signin=`));
+      assert.match(opened(browser), new RegExp(`^http://127\\.0\\.0\\.1:${file.port}/#signin=`));
     } finally {
       await stopAndRemove(child, home);
     }
@@ -93,7 +96,7 @@ describe('your-attention open', () => {
   it('says nothing about a host on a machine that runs no inbox', { skip: process.platform === 'win32' }, async (t) => {
     const lan = lanOf();
     if (!lan) { t.skip('this machine has no network address to serve on'); return; }
-    const { home, env, record } = sandbox();
+    const { home, env, browser } = sandbox();
     // An inbox paired as owner on a machine that runs none: nothing writes server.json here, and the page it opens
     // belongs to the inbox it paired with, so a note about a local file's host would be about nothing.
     const http = await import('node:http');
@@ -110,7 +113,7 @@ describe('your-attention open', () => {
       const run = await runAsync(env, 'open');
       assert.equal(run.status, 0, run.stderr);
       assert.doesNotMatch(run.stderr, /records no host/);
-      assert.ok(opened(record).startsWith(`http://${lan}:${port}/#signin=paired-code`), opened(record));
+      assert.ok(opened(browser).startsWith(`http://${lan}:${port}/#signin=paired-code`), opened(browser));
     } finally {
       stub.closeAllConnections();
       await new Promise<void>((resolve) => stub.close(() => resolve()));
@@ -121,14 +124,14 @@ describe('your-attention open', () => {
   it('keeps the published address when the inbox is bound to one interface', { skip: process.platform === 'win32' ? 'no network interface to bind here' : false }, async (t) => {
     const lan = lanOf();
     if (!lan) { t.skip('this machine has no network address to bind to'); return; }
-    const { home, env, record } = sandbox();
+    const { home, env, browser } = sandbox();
     // Nothing answers on loopback for this inbox, so a browser there would reach no page at all.
     const { child, url } = await startServe(env, home, { host: lan });
     try {
       assert.match(url, new RegExp(`^http://${lan.replace(/\./g, '\\.')}:\\d+$`));
       const run = spawnSync(process.execPath, [...CLI, 'open'], { env, encoding: 'utf8' });
       assert.equal(run.status, 0, run.stderr);
-      assert.ok(opened(record).startsWith(`${url}/#signin=`), `open handed the browser ${opened(record)}, which is not the address the inbox published`);
+      assert.ok(opened(browser).startsWith(`${url}/#signin=`), `open handed the browser ${opened(browser)}, which is not the address the inbox published`);
     } finally {
       await stopAndRemove(child, home);
     }
