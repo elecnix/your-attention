@@ -160,7 +160,7 @@ test('after a patch of the pull requests, the page offers the approval again wit
   await page.getByRole('button', { name: 'Send answer' }).click();
   const stored = async () => (await inbox.state()).answers['pr-patch'] as unknown as Answer | undefined;
   await expect.poll(async () => (await stored())?.version).toBe(2);
-  const result = (await stored())?.approvalResults?.[0];
-  expect(result && 'sentAt' in result && result.version).toBe(2);
+  // The inbox stores the answer before it settles the approval, so the result is read until it settles.
+  await expect.poll(async () => { const result = (await stored())?.approvalResults?.[0]; return result && 'sentAt' in result ? result.version : undefined; }).toBe(2);
   expect(sent).toEqual([['w6P:p2', sentence]]);
 });

@@ -136,6 +136,21 @@ test('a revision that adds a filled field to an HTML card the person never touch
   await inbox.server.inbox.setSettings({ allowHtml: false });
 });
 
+test('a page shown again after the HTML gate sets its own baseline, so a field its script fills is not the person\'s', async ({ page }) => {
+  await inbox.server.inbox.setSettings({ allowHtml: true });
+  const html = (words: string) => `<p>${words}</p><input name="loaded"><script>document.querySelector('input').value = String(Math.random());</script>`;
+  await openCard(page, 'rv-html-gate', 'Which build to ship?', { html: html('Pick the build.') });
+  await htmlCardFrame(page);
+  await page.getByRole('button', { name: 'Stop showing HTML cards' }).click();
+  await page.getByRole('button', { name: 'Show this card' }).click();
+  await htmlCardFrame(page);
+  await page.frameLocator('iframe.html-card').locator('body').evaluate(() => new Promise((done) => setTimeout(done, 300)));
+  await inbox.agent.post({ id: 'rv-html-gate', agent: 's-rv-html-gate', title: 'Which build to ship?', text: 'Same page, new title.', html: html('Pick the build.'), priority: 'now' });
+  await expect(page.locator('.focus-card')).toContainText('Which build to ship?');
+  await page.frameLocator('iframe.html-card').locator('body').evaluate(() => new Promise((done) => setTimeout(done, 300)));
+  await expect(notice(page)).toHaveCount(0);
+});
+
 test('Dismiss hides the notice and keeps the comment, and the next revision shows it again', async ({ page }) => {
   await openCard(page, 'rv-dismiss', 'Deploy now?', { approvals: [approval] });
   await page.locator('.focus-card textarea:not(.approval-text)').fill('Yes, but watch the queue.');
