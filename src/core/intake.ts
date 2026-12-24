@@ -229,7 +229,8 @@ export function draftCard(request: NewCard, stored: Card | undefined, facts: Car
     text: request.text,
     recommendation: request.recommendation,
     body,
-    // An answer or a draft already names an option by its label, so the card keeps its options as they are.
+    // An answer or a draft already names an option by its label, so an option gets back only an id the card had, and none
+    // is derived.
     options: answered || stored?.closed?.draft ? withKeptOptionIds(request.options, stored) : withOptionIds(request.options),
     multiple: request.multiple,
     questions: request.questions,
