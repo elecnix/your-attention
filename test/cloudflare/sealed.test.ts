@@ -38,7 +38,7 @@ const READABLE: Record<string, string[]> = {
   'summaries readable': ['items', 'dropped'],
   'summaries item': ['id', 'agent', 'priority', 'createdAt', 'updatedAt', 'answer'],
   live: ['id', 'agent', 'token', 'to', 'pending', 'unread', 'waiting', 'revoke', 'returned', 'notice', 'left', 'triage', 'expiry'],
-  seal: ['check', 'files', 'work', 'told', 'retry'],
+  seal: ['check', 'files', 'work', 'told', 'retry', 'awake-retry'],
   meta: ['dialog-marked', 'enabled', 'installId', 'invite', 'key', 'live-clock', 'live-index', 'next', 'notified', 'pending', 'priority-tag-removed', 'summaries', 'telemetry', 'today', 'uploaded-bytes', 'version'],
   envelope: ['sealed', 'readable'],
 };
