@@ -174,7 +174,7 @@ export function createPlugin(z: unknown) {
       start(session);
     };
 
-    // A session from before a restart, seen in an event, is followed when it has a card in the inbox.
+    // A session from before a restart, seen in an event, is followed when the inbox has something waiting for it.
     const maybeFollow = async (session: string): Promise<void> => {
       const box = inbox;
       if (!box || followed.has(session) || checked.has(session)) return;
@@ -182,6 +182,9 @@ export function createPlugin(z: unknown) {
       const me = agentOf(session);
       const mine = (await box.list().catch(() => ({ results: [] }))).results.some(({ card, state }) => {
         if (card.agent === me && state !== 'closed' && state !== 'read') return true;
+        // A return closes the card, and the inbox sends its notice to the agent the card had at that moment until that
+        // session acknowledges it, even when the card has changed hands since.
+        if (card.returnNotices?.some((n) => n.readAt === undefined && (n.agent ?? card.agent) === me)) return true;
         // The person handed a card away from this session, which no longer holds it: the notice of the move reaches
         // the session on a stream of its own, and this is the only stream that hears it.
         const last = card.reassignedFrom?.at(-1);
