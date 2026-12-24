@@ -36,6 +36,7 @@ import { HOST, pairingHosts, pairingMachines, shortHostName, Spawners } from './
 import { agentPrefixOf, originNamesAgent } from './agent-harness.ts';
 import type { MachineId } from './machine-key.ts';
 import { MemoryBlobs, type BlobStore, type Storage } from './storage.ts';
+import { chargeOf, Uploads, type Upload } from './uploads.ts';
 import { cleanTags, publicMove, SummarizedStorage, tagText, type AnswerSummary, type CardSummary, type ClearedCard } from './summary.ts';
 import { Usage } from './telemetry.ts';
 import { generateVapid, sendPush, b64urlDecode, type Vapid } from './webpush.ts';
@@ -473,8 +474,6 @@ export { cardState };
 export const MAX_ANSWER_IMAGE_BYTES = 10 * 1024 * 1024;
 // An answer takes any file: the person attaches what they were asked about. The page shows an image as a thumbnail
 // and everything else as a named chip, and a served file that a browser cannot render comes back as a download.
-/** Each stored file counts as at least this many bytes toward the upload limit, so tiny files cannot make unlimited blob writes. */
-export const MIN_FILE_CHARGE = 64 * 1024;
 /** The largest card, as stored, without its files. */
 export const MAX_CARD_BYTES = 256 * 1024;
 /** The room a post holds while it awaits: a card's JSON is at most MAX_CARD_BYTES, and its search entry holds the
@@ -677,7 +676,8 @@ export class Inbox {
   /** The summaries of the cards on show, written beside each card: a change to the tag limit writes them again. */
   private readonly summaries: SummarizedStorage;
   private readonly blobs: BlobStore;
-  private readonly uploadLimit: number | undefined;
+  /** The files of every card, answer and message, with the count toward the lifetime limit. */
+  private readonly files: Uploads;
   private readonly storageLimit: number | undefined;
   /** The bytes a post holds while it awaits, which count as stored for every other write until it commits. */
   private storageReserved = 0;
@@ -765,7 +765,7 @@ export class Inbox {
     this.store = this.live;
     this.now = now;
     this.blobs = blobs;
-    this.uploadLimit = opts.uploadLimitBytes;
+    this.files = new Uploads(this.store, this.blobs, opts.uploadLimitBytes);
     this.storageLimit = opts.storageLimitBytes;
     this.readsPerDay = opts.attachmentReadsPerDay;
     this.checkDiagram = opts.checkDiagram;
@@ -2133,47 +2133,28 @@ export class Inbox {
     const given = await this.typesFromAddresses(files, before);
     if (!given.some((f) => /^data:/.test(String(f?.src ?? '')))) {
       const { card, dropped } = this.replaceAttachments(caller, { ...input, id, attachments: given }, undefined, checked, prepared);
-      await this.deleteFiles(dropped);
+      await this.files.discard(dropped);
       return card;
     }
     const statedOnData = given.findIndex((f) => f.type !== undefined && /^data:/.test(String(f?.src ?? '')));
     if (statedOnData >= 0) throw new InboxError(400, `attachment ${index(statedOnData)}: a data: URL states its own type: leave type out`);
     const decoded = given.map((f, i) => (/^data:/.test(String(f?.src ?? '')) ? decodeDataUrl(i, f) : undefined));
-    // Count the bytes before the first await, so two posts at once cannot both fit under the limit.
-    const bytes = decoded.reduce((n, d) => n + (d ? Math.max(d.bytes.length, MIN_FILE_CHARGE) : 0), 0);
-    const { used, limit } = this.uploads();
-    if (limit !== undefined && used + bytes > limit) {
-      throw new InboxError(413, `these files are ${bytes} bytes, and this inbox has stored ${used} of its lifetime limit of ${limit} bytes`);
-    }
-    this.store.put('meta', 'uploaded-bytes', used + bytes);
-    const stored: Attachment[] = [];
-    const refund = (): Promise<void> => this.refundUploads(stored, bytes);
-    // Wait for every put, so a put that fails leaves none of the others behind. Each key is listed before its put starts.
-    const settled = await Promise.allSettled(given.map(async (f, i): Promise<NewAttachment> => {
+    const { refs, undo } = await this.files.save(given.flatMap((f, i) => {
       const d = decoded[i];
-      if (!d) return f;
-      const key = `${id}.${i}.${randomId(6)}`;
+      if (!d) return [];
       const name = cleanName(f.name) || `attachment-${i + 1}`;
-      const type = attachmentType({ name, type: d.type });
-      const ref: Attachment = { id: key, name, type, size: d.bytes.length, alt: f.alt ? String(f.alt).slice(0, 300) : undefined };
-      stored.push(ref);
-      await this.blobs.put(key, d.bytes, type);
-      return { src: '', ref };
-    }));
-    const failed = settled.find((r) => r.status === 'rejected');
-    if (failed) {
-      await refund();
-      throw failed.reason;
-    }
-    const resolved = settled.map((r) => (r as PromiseFulfilledResult<NewAttachment>).value);
+      return [{ key: `${id}.${i}`, bytes: d.bytes, name, type: attachmentType({ name, type: d.type }), alt: f.alt ? String(f.alt).slice(0, 300) : undefined }];
+    }), 'files');
+    const left = refs.values();
+    const resolved = given.map((f, i): NewAttachment => (decoded[i] ? { src: '', ref: left.next().value! } : f));
     let done: { card: Card; dropped: string[] };
     try {
-      done = this.replaceAttachments(caller, { ...input, id, attachments: resolved }, new Set(stored.map((f) => f.id ?? '')), checked, prepared);
+      done = this.replaceAttachments(caller, { ...input, id, attachments: resolved }, new Set(refs.map((f) => f.id ?? '')), checked, prepared);
     } catch (e) {
-      await refund();
+      await undo();
       throw e;
     }
-    await this.deleteFiles(done.dropped);
+    await this.files.discard(done.dropped);
     return done.card;
   }
 
@@ -2185,10 +2166,6 @@ export class Inbox {
     const card = this.postCard(caller, input, uploaded, checked, prepared, { client: true });
     const kept = new Set(card.attachments?.map((f) => f.id));
     return { card, dropped: (prior?.attachments ?? []).flatMap((f) => (f.id && !kept.has(f.id) ? [f.id] : [])) };
-  }
-
-  private async deleteFiles(ids: string[]): Promise<void> {
-    await Promise.all(ids.map((id) => this.blobs.delete(id)));
   }
 
   /** Whether the inbox keeps more than its storage limit, counting the room each post holds until it commits. A full
@@ -2206,7 +2183,7 @@ export class Inbox {
 
   /** The bytes of files this inbox has stored since it was created, and its lifetime limit, if it has one. */
   uploads(): { used: number; limit: number | undefined } {
-    return { used: this.store.get<number>('meta', 'uploaded-bytes') ?? 0, limit: this.uploadLimit };
+    return this.files.total();
   }
 
   /** The bytes of a file, for the owner, an extension, or the client that posted its card. */
@@ -4536,12 +4513,6 @@ export class Inbox {
     return ids;
   }
 
-  /** Delete files a caller wrote and give their bytes back to the lifetime upload limit, for a write that cannot stand. */
-  private async refundUploads(stored: { id?: string }[], bytes: number): Promise<void> {
-    await Promise.all(stored.map((f) => this.blobs.delete(f.id ?? '')));
-    this.store.put('meta', 'uploaded-bytes', Math.max(0, this.uploads().used - bytes));
-  }
-
   /** Store the images pasted into an answer, and return their references. Each must be a base64 image of a type the page
    * shows, within the attachment limit. The files count against the upload limit like a card's files. */
   private async storeAnswerImages(card: Card, input: (NewAttachment & { field?: string })[] | undefined): Promise<{ images: Attachment[]; refund: () => Promise<void> }> {
@@ -4562,27 +4533,15 @@ export class Inbox {
       if (!f || typeof f !== 'object' || !/^data:/.test(String(f.src ?? ''))) throw new InboxError(400, `image ${i + 1}: src must be a base64 data: URL`);
       return decodeDataUrl(i, f);
     });
-    const bytes = decoded.reduce((n, d) => n + Math.max(d.bytes.length, MIN_FILE_CHARGE), 0);
-    const { used, limit } = this.uploads();
+    const files = decoded.map((d, i): Upload => {
+      const { name, field } = input[i]!;
+      return { key: `${id}.${prefix}${i}`, bytes: d.bytes, name: cleanName(name) || `pasted-${i + 1}.${d.type.slice(6).replace('jpeg', 'jpg')}`, type: d.type, ...(field ? { field: String(field).slice(0, 80) } : {}) };
+    });
+    const bytes = chargeOf(files);
     if (bytes > MAX_ANSWER_IMAGE_BYTES) throw new InboxError(413, `these images are ${bytes} bytes, and ${what} takes at most ${MAX_ANSWER_IMAGE_BYTES}`);
-    if (limit !== undefined && used + bytes > limit) throw new InboxError(413, `these images are ${bytes} bytes, and this inbox has stored ${used} of its lifetime limit of ${limit} bytes`);
-    if (bytes) this.store.put('meta', 'uploaded-bytes', used + bytes);
-    const stored: Attachment[] = [];
-    // A caller that cannot keep the references deletes the files and gives the bytes back, as a card post does.
-    const refund = (): Promise<void> => this.refundUploads(stored, bytes);
-    const settled = await Promise.allSettled(input.map(async (f, i): Promise<void> => {
-      const d = decoded[i]!;
-      const key = `${id}.${prefix}${i}.${randomId(6)}`;
-      const ref: Attachment = { id: key, name: cleanName(f.name) || `pasted-${i + 1}.${d.type.slice(6).replace('jpeg', 'jpg')}`, type: d.type, size: d.bytes.length, ...(f.field ? { field: String(f.field).slice(0, 80) } : {}) };
-      stored.push(ref);
-      await this.blobs.put(key, d.bytes, d.type);
-    }));
-    const failed = settled.find((r) => r.status === 'rejected');
-    if (failed) {
-      await refund();
-      throw (failed as PromiseRejectedResult).reason;
-    }
-    return { images: stored, refund };
+    // A caller that cannot keep the references takes the images back, as a card post does.
+    const { refs, undo } = await this.files.save(files, 'images');
+    return { images: refs, refund: undo };
   }
 
   /** The model has the answer in its context. */
