@@ -1,13 +1,17 @@
-// Intake turns what an agent sends for a card into the content the inbox stores: its body, with the record of the
-// template and widgets behind it, its attachments, its tags, and the history of what it said before. It is pure, so a
-// caller reads the stored card, the catalog and the tag rules, and stores the result itself. Each part is a call of its
-// own, because the inbox checks the drafted body between them, and a post with two faults hears of the first.
+// Intake turns what an agent sends for a card into the card the inbox stores. It is pure, so a caller reads the stored
+// card, the catalog and the tag rules, and stores the result itself. Its calls go in this order: the heading, the
+// fields, the body, the attachments, the tags, then the card made of them. Each is a call of its own, because the inbox
+// makes its own checks between them, and a post with two faults hears of the first.
 import { ATTACHMENT_TYPES, statedAttachmentType } from './attachment-type.ts';
 import { attachmentName, checkAttachmentCount, cleanName, refAttachment, typeFromName } from './attachments.ts';
 import { InboxError } from './errors.ts';
+import { hadReached } from './card-state.ts';
+import { cleanOrigin } from './origin.ts';
 import { checkPullRequests } from './pull-requests.ts';
+import { GRANT_MAX_MS } from './secret-sources.ts';
+import { seriesOf } from './series.ts';
 import { checkTagSide, keptTagFrom, mergeDefaultTags, PRIORITY_TAG, priorityTagMessage, tagObject } from './tags.ts';
-import { MAX_AGENT_CHARS, MAX_TITLE_CHARS, type AskQuestion, type Attachment, type Card, type CardKind, type CardVersion, type NewAttachment, type NewCard, type Template } from './types.ts';
+import { MAX_AGENT_CHARS, MAX_FROM_CHARS, MAX_TITLE_CHARS, type AskQuestion, type Attachment, type Card, type CardKind, type CardVersion, type NewAttachment, type NewCard, type Option, type Template } from './types.ts';
 import { distinctWidgets, expandWidgets, fill, placementMessage, placementsIn, type WidgetSource } from './widgets.ts';
 
 /** The saved parts a body may name. `template` throws for an unknown name, and `widget` for an unknown name or version. */
@@ -31,7 +35,8 @@ export function cardHeading(input: NewCard): { title: string; agent: string } {
   return { title, agent };
 }
 
-/** Refuse a field that is wrong whatever the inbox holds, and return the pull requests the card names, as they are stored. */
+/** Refuse a field that is wrong whatever the inbox holds, and return the pull requests the card names, in the shape the
+ * request gave them: one object or a list. */
 export function checkFields(input: NewCard): Card['pullRequests'] {
   if (input.rating !== undefined && !(Number.isInteger(input.rating) && input.rating >= 1 && input.rating <= 5)) throw new InboxError(400, 'rating must be 1 to 5');
   if (input.secretMaxAge !== undefined && !(Number.isInteger(input.secretMaxAge) && input.secretMaxAge > 0)) throw new InboxError(400, 'secretMaxAge must be a whole number of milliseconds above 0');
@@ -176,4 +181,145 @@ export function draftHistory(stored: Card | undefined): CardVersion[] | undefine
   if (!stored) return undefined;
   const { version, title, text, recommendation, body, html, options, multiple, questions, approvals, updatedAt: at } = stored;
   return [...(stored.history ?? []), { version, title, text, recommendation, body, html, options, multiple, questions, approvals, at }].slice(-HISTORY_LIMIT);
+}
+
+/** What only the inbox knows about the card a request makes. */
+export interface CardFacts {
+  /** The card's id: the one the request names, or a new one. */
+  id: string;
+  /** The id of the token the caller holds. A stored card keeps its own. */
+  token: string;
+  /** The moment of this request, read once. */
+  now: number;
+  /** One of the inbox's levels: the one the request names, or the default. */
+  priority: string;
+  /** Whether the inbox holds an answer to the card. */
+  answered: boolean;
+  /** Which inbox holds the one-time code keys, and how. A card with no such field leaves it out. */
+  otpHolder: string | undefined;
+}
+
+/** The parts of a card that are settled before the card is: what `draftBody`, `draftAttachments` and `draftTags` returned
+ * for this request and this stored card, and the names of the body's fields of each sealed kind. The inbox has checked
+ * them against its sources, its broker and its keys, and `draftCard` stores them without another check. */
+export interface CardParts extends BodyContent, Pick<Card, 'attachments' | 'tags' | 'tagFrom'> {
+  secrets: string[];
+  privileged: string[];
+  otp: string[];
+}
+
+/** The card a request makes: a new one, or the next version of `stored`. This is the one place that says what a revision
+ * does to each field. A field read from `request` alone is cleared by a post that leaves it out, one that falls back to
+ * `stored` is kept, and one the literal does not name is dropped. A patch goes through the same rules, with the request
+ * `patchRequest` makes. The capabilities then put their own fields in the form the inbox stores.
+ *
+ * `request` has passed `cardHeading` and `checkFields`, and holds the title, the agent and the pull requests they
+ * returned. The one refusal left here is of a series. */
+export function draftCard(request: NewCard, stored: Card | undefined, facts: CardFacts, parts: CardParts): Card {
+  const { id, token, now, priority, answered, otpHolder } = facts;
+  const { body, template, widgets, responses, attachments, tags, tagFrom, secrets, privileged, otp } = parts;
+  const kind = request.kind ?? 'ask';
+  return {
+    id,
+    agent: request.agent,
+    token: stored?.token ?? token,
+    kind,
+    title: request.title,
+    text: request.text,
+    recommendation: request.recommendation,
+    body,
+    options: answered || stored?.closed?.draft ? withKeptOptionIds(request.options, stored) : withOptionIds(request.options),
+    multiple: request.multiple,
+    questions: request.questions,
+    approvals: request.approvals,
+    dialog: request.dialog === true ? true : undefined,
+    screen: request.screen,
+    secret: kind === 'secret' ? stored?.secret : undefined,
+    secrets: secrets.length ? secrets : undefined,
+    privileged: privileged.length ? privileged : undefined,
+    otp: otp.length ? otp : undefined,
+    otpHolder: otp.length ? otpHolder : undefined,
+    html: request.html,
+    attachments,
+    template,
+    widgets,
+    responses,
+    priority,
+    // The card that answers the inbox's ask is marked as it is stored, like its priority, and a later patch keeps it.
+    asked: request.asked === true ? true : undefined,
+    status: request.status ?? stored?.status,
+    expiresAt: request.expiresAt,
+    rating: request.rating,
+    // The inbox holds a typed value's record to the same 24 hours it holds any grant to. A revision that leaves it out
+    // keeps the card's, since the session that holds the key set it.
+    secretMaxAge: request.secretMaxAge === undefined ? stored?.secretMaxAge : Math.min(request.secretMaxAge, GRANT_MAX_MS),
+    triage: stored?.triage,
+    pushback: stored?.pushback,
+    history: draftHistory(stored),
+    broadcast: stored?.broadcast,
+    pushed: stored ? hadReached(stored) || undefined : undefined,
+    origin: cleanOrigin(request.origin),
+    from: request.from === undefined || request.from === null ? undefined : String(request.from).trim().slice(0, MAX_FROM_CHARS) || undefined,
+    // A revision that names no series keeps the one the card was posted under, so the next run still finds it.
+    ...(seriesOf(request.series) ?? stored?.series ? { series: seriesOf(request.series) ?? stored?.series } : {}),
+    tags,
+    tagFrom,
+    pullRequests: request.pullRequests,
+    follows: request.follows ?? stored?.follows,
+    followedBy: stored?.followedBy,
+    deliver: request.deliver ?? 'stream',
+    version: (stored?.version ?? 0) + 1,
+    createdAt: stored?.createdAt ?? now,
+    updatedAt: now,
+    // A card triage sent back opens again when the agent revises it.
+    closed: stored?.closed?.kind === 'returned' ? undefined : stored?.closed,
+    replies: stored?.replies ?? [],
+    // A revision changes what the card asks, never who holds it: the record of each change of hands stays, with the
+    // notice an agent that lost the card has not acknowledged.
+    ...(stored?.reassignedFrom ? { reassignedFrom: stored.reassignedFrom } : {}),
+    // A revision reopens a returned card, and the verdicts still belong to their returns: the notices go with it, so each
+    // session hears its own and can clear it, whatever the new body says. A notice a session already read stays where it
+    // is too, with its `readAt`, which is what keeps `sendReturns` from sending it again after a revision and keeps a
+    // retried acknowledgment from finding no notice at all.
+    ...(stored?.returnNotices?.length ? { returnNotices: stored.returnNotices } : {}),
+  };
+}
+
+/** The request a patch makes of the card it edits: the card's own fields, so the ones a post would clear are kept. It
+ * leaves out the attachments, the template and its record, which a request without them keeps, and most of what the inbox
+ * writes. `draftCard` reads none of the rest from a request. */
+export function patchRequest(stored: Card): NewCard {
+  const { token: _t, version: _v, createdAt: _c, updatedAt: _u, closed: _cl, replies: _r, history: _h, triage: _tr, followedBy: _fb, broadcast: _b, template: _tp, attachments: _a, widgets: _w, responses: _rs, ...rest } = stored;
+  return rest;
+}
+
+/** The options of a card, each with an id. One without gets its id from its label. */
+function withOptionIds(options: Option[] | undefined): Option[] | undefined {
+  if (!Array.isArray(options)) return options;
+  const taken = new Set<string>();
+  for (const o of options) if (o && typeof o === 'object' && typeof o.id === 'string' && o.id) taken.add(o.id);
+  return options.map((o, i) => {
+    if (!o || typeof o !== 'object' || (typeof o.id === 'string' && o.id)) return o;
+    const label = typeof o.label === 'string' ? o.label : '';
+    const base = (label.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).join('-').slice(0, 60) || `option-${i + 1}`;
+    let id = base;
+    for (let n = 2; taken.has(id); n++) id = `${base}-${n}`;
+    taken.add(id);
+    return { ...o, id };
+  });
+}
+
+/**
+ * The same options for a card that carries an answer or a draft, which keeps the identity its pick names. No id is
+ * derived here, and an option whose label a stored option had keeps that option's id, so a re-post that resends the
+ * labels keeps the pick resolving.
+ */
+function withKeptOptionIds(options: Option[] | undefined, stored: Card | undefined): Option[] | undefined {
+  if (!Array.isArray(options) || !stored?.options) return options;
+  const byLabel = new Map(stored.options.filter((o) => o && typeof o.id === 'string' && o.id).map((o) => [o.label, o.id!]));
+  return options.map((o) => {
+    if (!o || typeof o !== 'object' || (typeof o.id === 'string' && o.id)) return o;
+    const id = byLabel.get(o.label);
+    return id ? { ...o, id } : o;
+  });
 }
