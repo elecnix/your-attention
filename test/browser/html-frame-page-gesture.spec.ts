@@ -26,7 +26,8 @@ function focusRequests(page: Page): string[] {
 }
 
 /** Open the page with no gesture at all. Playwright's own checks on the page, such as a locator's wait, give the page a
- * user activation that no event shows, so until the message is refused a test reads only the console and requests. */
+ * user activation that no event shows, so a test that expects `not-active` reads only the console and requests until the
+ * page refuses the message. */
 const openUntouched = (page: Page) => page.goto(`${inbox.server.url}/#token=${inbox.server.ownerToken}`);
 
 /** Show another card first, then click this one in the queue: the click activates the page, and loads this card's frame,
