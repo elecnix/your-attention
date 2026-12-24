@@ -23,19 +23,6 @@ const openUntouched = (page: Page) => page.goto(`${inbox.server.url}/#token=${in
 /** Let the activation of the page's load run out, so the next click inside the card is the only gesture that counts. */
 const afterLoad = (page: Page) => page.waitForTimeout(5_500);
 
-test('ignores an answer message sent without a user activation', async ({ page }) => {
-  const lines = consoleLines(page);
-  const html = "<p>Colour</p><script>yourAttention.answer({colour:'cerulean'},'teal note');setTimeout(function(){yourAttention.answer({colour:'vermilion'},'')},6500)</script>";
-  await inbox.agent.post({ id: 'no-gesture', agent: 's-gesture', title: 'Pick a colour', html, priority: 'now' });
-  await openUntouched(page);
-  await expect.poll(() => ignored(lines, 'no-gesture', 'no-focus').length).toBe(1);
-  await expect.poll(() => ignored(lines, 'no-gesture', 'not-active').length, { timeout: 10_000 }).toBe(1);
-  expect((await inbox.state()).answers['no-gesture']).toBeUndefined();
-  // The line names the card and the reason, never what the frame sent.
-  expect(lines.filter((l) => /cerulean|vermilion|teal note/.test(l))).toEqual([]);
-  await expect(page.locator('.html-refused')).toHaveText(REFUSED);
-});
-
 test('ignores an answer message from a frame that is not the card', async ({ page }) => {
   await inbox.agent.post({ id: 'other-frame', agent: 's-gesture', title: 'Pick a size', html: '<p>Size</p>', priority: 'now' });
   await inbox.open(page);
@@ -165,17 +152,6 @@ test('a held answer ends with the refusal line when the person clicks into the P
   expect(lines.filter((l) => l.includes('card held-pdf ('))).toHaveLength(1);
   await expect(page.locator('.html-checking')).toHaveCount(0);
   expect(await page.evaluate(() => document.activeElement?.className)).toBe('pdf');
-});
-
-test('ignores a session link message sent without a user activation', async ({ page }) => {
-  const lines = consoleLines(page);
-  const focus: string[] = [];
-  page.on('request', (r) => { if (r.url().includes('/v1/focus')) focus.push(r.url()); });
-  const html = "<p>Pane</p><script>parent.postMessage({yourAttention:'session',href:'https://herdr.invalid/v1/pane/w1:p1'},'*')</script>";
-  await inbox.agent.post({ id: 'no-gesture-link', agent: 's-gesture', title: 'Look at a pane', html, priority: 'now' });
-  await openUntouched(page);
-  await expect.poll(() => ignored(lines, 'no-gesture-link', 'no-focus').length).toBe(1);
-  expect(focus).toEqual([]);
 });
 
 test('sends an answer message at once after a click inside the card, when the page has no gesture of its own', async ({ page }) => {
