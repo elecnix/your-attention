@@ -112,6 +112,76 @@ for (const d of DIALOGS) {
   });
 }
 
+const ESCAPE = { key: 'Escape', code: 27 };
+const ENTER = { key: 'Enter', code: 13, text: '\r' };
+
+/** Press a key, then Enter, with nothing between them: both reach the page before it draws its next frame, as they do
+ * for a person who presses them quickly on a busy page. */
+async function pressThenEnter(page: Page, first: { key: string; code: number; text?: string }) {
+  const cdp = await page.context().newCDPSession(page);
+  const press = ({ key, code, text }: typeof first) => [
+    cdp.send('Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', key, code: key, windowsVirtualKeyCode: code, ...(text ? { text } : {}) }),
+    cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key, code: key, windowsVirtualKeyCode: code }),
+  ];
+  await Promise.all([...press(first), ...press(ENTER)]);
+  await cdp.detach();
+}
+
+// One dialog of a card mark and one of the top bar, since every dialog of the page shares one frame.
+const REOPENED = [
+  { name: 'Triage history', opener: triageMark },
+  { name: 'Devices signed in to this inbox', opener: (page: Page) => page.getByRole('button', { name: 'Devices signed in to this inbox' }) },
+];
+
+for (const d of REOPENED) {
+  test(`Enter pressed right after Escape opens the ${d.name} dialog again, and it stays open`, async ({ page }) => {
+    await postFull();
+    await inbox.openCard(page, TITLE);
+    const dialog = page.getByRole('dialog', { name: d.name });
+    await d.opener(page).click();
+    await expect(dialog).toBeVisible();
+    // The first dialog's `close` event comes after the dialog has gone. Listen on that element, which hears it even
+    // once it has left the document, to look at the page after the late event.
+    await dialog.evaluate((el) => {
+      el.addEventListener('close', () => { (window as { lateClose?: boolean }).lateClose = true; });
+    });
+    await pressThenEnter(page, ESCAPE);
+    await expect.poll(() => page.evaluate(() => (window as { lateClose?: boolean }).lateClose)).toBe(true);
+    await expect(dialog).toBeVisible();
+  });
+}
+
+// The two dialogs with a Cancel button that closes the element itself, pressed from the keyboard.
+const CANCELLED = [
+  { name: /^Send a card to /, opener: (page: Page) => focus(page).locator('.agent-message').first() },
+  { name: 'Forward this card', opener: (page: Page) => focus(page).getByRole('button', { name: 'Forward', exact: true }) },
+];
+
+for (const d of CANCELLED) {
+  test(`Enter pressed twice on Cancel opens the ${d.name} dialog again, and it stays open`, async ({ page }) => {
+    await postFull();
+    await inbox.openCard(page, TITLE);
+    const dialog = page.getByRole('dialog', { name: d.name });
+    await d.opener(page).click();
+    await dialog.getByRole('button', { name: 'Cancel' }).focus();
+    await dialog.evaluate((el) => {
+      el.addEventListener('close', () => { (window as { lateClose?: boolean }).lateClose = true; });
+    });
+    await pressThenEnter(page, ENTER);
+    await expect.poll(() => page.evaluate(() => (window as { lateClose?: boolean }).lateClose)).toBe(true);
+    await expect(dialog).toBeVisible();
+  });
+}
+
+test('a cancel from inside a dialog, such as a closed file picker, leaves the dialog open', async ({ page }) => {
+  await postFull();
+  await inbox.openCard(page, TITLE);
+  await triageMark(page).click();
+  const dialog = page.getByRole('dialog', { name: 'Triage history' });
+  await dialog.getByRole('button', { name: 'Close' }).dispatchEvent('cancel', { bubbles: true, cancelable: true });
+  await expect(dialog).toBeVisible();
+});
+
 test('the triage mark counts the pushbacks and says what a click opens, and the change icon names the two versions', async ({ page }) => {
   await postFull();
   await inbox.openCard(page, TITLE);
