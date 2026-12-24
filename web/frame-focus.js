@@ -40,7 +40,7 @@ const AGAIN_MS = 1000;
  * lasts `activationMs`. `drawn` says whether the frame has what it needs to be on the page. `placeRef` is the group around
  * the frame, which gets the focus when the page stops the card and the element that had it must not. `onReturn` runs when
  * a click meant for the card only gave the focus back to the page. `onMoved` runs with true when the page takes the focus
- * back from a card that stays, and with false when the focus may be in the card. The result says whether the page stopped
+ * back from a card that stays, and with false when the focus may be in the card or moves on to another element. The result says whether the page stopped
  * this version of the card, whether the focus then went back to an Approve toggle, and whether the page put the card away
  * while a sensitive field has the focus. Each card needs its own instance, which its `key` gives.
  */
@@ -52,7 +52,7 @@ export function useFrameFocus({ frameRef, card, drawn, lastGesture, activationMs
   // The page's element that last had the focus, and whether the person's keys belong to it until the focus moves on.
   const field = React.useRef(keepsKeys(document.activeElement) ? document.activeElement : null);
   const kept = React.useRef(keepsKeys(document.activeElement));
-  // Whether the field gets the focus back when the page stops the card.
+  // Whether the person was in a field or on a button when the page stopped the card.
   const restore = React.useRef(false);
   const halted = stopped === card.version;
   const mounted = drawn && !halted && !away;
@@ -80,6 +80,7 @@ export function useFrameFocus({ frameRef, card, drawn, lastGesture, activationMs
     const stop = () => {
       inside = false;
       backs = [];
+      watch.current.onMoved(false);
       takes.set(card.id, { at: performance.now(), held: false });
       restore.current = kept.current;
       setOnApprove(kept.current && isApprove(field.current));
@@ -143,7 +144,7 @@ export function useFrameFocus({ frameRef, card, drawn, lastGesture, activationMs
       return e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
     };
     const on = {
-      focusin: (e) => { if (e.target === frameRef.current) return; inside = false; tabAt = -Infinity; field.current = e.target; if (e.target !== placeRef.current) placed = false; kept.current = keeps(e.target); setAway(isSensitive(e.target)); guard(); },
+      focusin: (e) => { if (e.target === frameRef.current) return; inside = false; tabAt = -Infinity; field.current = e.target; if (e.target !== placeRef.current) { placed = false; watch.current.onMoved(false); } kept.current = keeps(e.target); setAway(isSensitive(e.target)); guard(); },
       // The focus moves on, or goes to nothing, which sends no focusin.
       focusout: () => { later(() => { if (!document.hasFocus()) return; kept.current = keeps(document.activeElement); if (!isSensitive(document.activeElement)) setAway(false); guard(); }, 0); },
       // A window that gets the focus back may still have it in the frame, and nothing arrived there then.
@@ -178,10 +179,14 @@ export function useFrameFocus({ frameRef, card, drawn, lastGesture, activationMs
   }, [card.id]);
   // A frame that comes back starts inert when a field has the focus.
   React.useLayoutEffect(() => { if (mounted && frameRef.current) frameRef.current.inert = kept.current; }, [mounted, card.version]);
-  // The page takes the keyboard back for the field the person was in, or for the group beside Show the page again.
+  // The page takes the keyboard back for the field the person was in, or for the group beside Show the page again. An open
+  // dialog makes that group inert, so the dialog itself gets the focus when the person was in one.
   React.useLayoutEffect(() => {
-    if (!halted || !restore.current || !field.current?.isConnected) return;
-    (takesFocusBack(field.current) ? field.current : placeRef.current)?.focus({ preventScroll: true });
+    if (!halted) return;
+    const from = restore.current && field.current?.isConnected ? field.current : null;
+    const dialog = from?.closest('dialog[open]');
+    if (dialog) dialog.tabIndex = -1;
+    (from && takesFocusBack(from) ? from : dialog || placeRef.current)?.focus({ preventScroll: true });
   }, [halted]);
   return { halted, onApprove, away, showAgain: () => setStopped(null) };
 }

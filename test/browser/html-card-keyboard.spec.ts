@@ -87,7 +87,7 @@ test('a card opened from the queue with Enter is answered with Tab and Enter', a
 });
 
 test('a card stays unanswered when no person pressed its button', async ({ page }) => {
-  const lines = await openUntouched(page, `${CARD}<script>setTimeout(function () { document.getElementById('blue').click(); }, 6500);</script>`);
+  const lines = await openUntouched(page, `${CARD}<script>setTimeout(function () { document.getElementById('blue').click(); }, 8000);</script>`);
   await expect.poll(() => ignored(lines, 'keys', 'not-active').length, { timeout: 15_000 }).toBe(1);
   expect(await answerOf('keys')).toBeUndefined();
 });
@@ -142,7 +142,7 @@ test('Enter and Space do not act on a check box or submit a form after the page 
 });
 
 test('the page says so when it takes the focus back from a card, and Tab then goes into the card', async ({ page }) => {
-  const lines = await openUntouched(page, `${CARD}<input id=own><script>setTimeout(function () { document.getElementById('own').focus(); }, 6500);</script>`);
+  const lines = await openUntouched(page, `${CARD}<input id=own><script>setTimeout(function () { document.getElementById('own').focus(); }, 8000);</script>`);
   await expect.poll(() => lines.includes('card focus own'), { timeout: 15_000 }).toBe(true);
   await expect(page.locator('.html-moved')).toHaveText('The keyboard is back on the page, not in the card. Press Tab to go into the card, or use Send answer below.');
   await page.keyboard.press('Tab');
@@ -150,11 +150,20 @@ test('the page says so when it takes the focus back from a card, and Tab then go
   await expect(page.locator('.html-moved')).toHaveCount(0);
 });
 
+/** The page says on the console each time it adds this element, since a test that asks the page would activate it. */
+const sayWhenShown = (page: Page, selector: string) => page.addInitScript((wanted) => {
+  if (window !== window.top) return;
+  new MutationObserver((all) => { for (const m of all) for (const n of m.addedNodes) if (n instanceof Element && (n.matches(wanted) || n.querySelector(wanted))) console.log(`shown ${wanted}`); })
+    .observe(document, { childList: true, subtree: true });
+}, selector);
+
 test('a key pressed after the page took the focus back leaves the card one Tab away', async ({ page }) => {
+  await sayWhenShown(page, '.html-moved');
   // The card moves the focus twice, a second apart, which is not often enough for the page to stop it.
-  const lines = await openUntouched(page, `${CARD}<input id=own><script>[6500, 7500].forEach(function (ms) { setTimeout(function () { document.getElementById('own').focus(); }, ms); });</script>`);
+  const lines = await openUntouched(page, `${CARD}<input id=own><script>[8000, 9000].forEach(function (ms) { setTimeout(function () { document.getElementById('own').focus(); }, ms); });</script>`);
   await expect.poll(() => lines.filter((l) => l === 'card focus own').length, { timeout: 15_000 }).toBe(2);
-  await page.waitForTimeout(300);
+  // Each time adds the line anew, so a screen reader says it again.
+  await expect.poll(() => lines.filter((l) => l === 'shown .html-moved').length).toBe(2);
   await page.keyboard.press('Enter');
   await page.waitForTimeout(300);
   await pressUntil(page, lines, 'Tab', 'card focus blue');
@@ -175,7 +184,38 @@ for (const [place, name, says] of [['Approve', 'Approve', true], ['the comment b
     // An alert, so a screen reader says it although the focus is elsewhere.
     const message = page.getByRole('alert').filter({ hasText: 'What you typed is still here' });
     await expect(message).toBeVisible();
-    await expect(message.getByText('The focus is back on Approve, so check it before you send.')).toHaveCount(says ? 1 : 0);
+    await expect(message.getByText('The focus went back to Approve, so check it before you send.')).toHaveCount(says ? 1 : 0);
     await expect(target).toBeFocused();
   });
 }
+
+test('the line about the keyboard goes away once the person moves on to a field', async ({ page }) => {
+  const lines = await openUntouched(page, `${CARD}<input id=own><script>setTimeout(function () { document.getElementById('own').focus(); }, 8000);</script>`);
+  await expect.poll(() => lines.includes('card focus own'), { timeout: 15_000 }).toBe(true);
+  await expect(page.locator('.html-moved')).toBeVisible();
+  await page.getByRole('textbox', { name: 'Comment', exact: true }).click();
+  await expect(page.locator('.html-moved')).toHaveCount(0);
+});
+
+test('the focus stays in an open dialog, on no button of it, after the page stops a card', async ({ page }) => {
+  await openUntouched(page, MOVES);
+  await page.getByRole('button', { name: 'One-time codes' }).click();
+  const dialog = page.locator('dialog.codes-dialog');
+  const close = dialog.getByRole('button', { name: 'Close', exact: true });
+  await close.focus();
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Shift+Tab');
+  await expect(close).toBeFocused();
+  await moveFocus(page);
+  await expect(page.locator('.html-stopped')).toHaveCount(1);
+  await expect(dialog).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(dialog).toBeVisible();
+});
+
+test('the group around the card gets the focus after the page stops a card that keeps moving it', async ({ page }) => {
+  await sayWhenShown(page, '.html-stopped');
+  const lines = await openUntouched(page, `${CARD}<input id=own><script>setTimeout(function () { setInterval(function () { window.focus(); document.getElementById('own').focus(); }, 5); }, 8000);</script>`);
+  await expect.poll(() => lines.includes('shown .html-stopped'), { timeout: 15_000 }).toBe(true);
+  await expect(group(page)).toBeFocused();
+});
