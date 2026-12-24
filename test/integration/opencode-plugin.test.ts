@@ -7,7 +7,7 @@ import { Client } from '../../src/client.ts';
 import { createPlugin, toolArgs } from '../../src/integrations/opencode/plugin.ts';
 import { cardTools } from '../../src/integrations/tools.ts';
 import { setHome } from '../home-env.ts';
-import { start, until, type Harness } from './harness.ts';
+import { start, triage, until, type Harness } from './harness.ts';
 import { opencodeClient } from '../opencode-client.ts';
 
 let h: Harness;
@@ -92,6 +92,23 @@ describe('the OpenCode plugin', () => {
     await hooks['chat.message']!({ sessionID: 'ses_1' }, { message: {} as never, parts: [{ type: 'text', text: msg.text }] as never });
     await until(async () => (await entry())?.noticeReadAt);
     await h.owner('POST', '/v1/cards/oc-moved/close', { kind: 'retracted', outcome: 'test over' });
+  });
+
+  it('acknowledges a return only once the note reaches the conversation, so the inbox stops sending it', async () => {
+    const extension = await triage(h);
+    try {
+      await new Client({ url: h.server.url, token: h.agentToken }).post({ id: 'oc-returned', agent: 'opencode:ses_1', title: 'Ship the export?' });
+      await extension.verdictOn('oc-returned', 'return', 'Say which export.');
+    } finally {
+      extension.close();
+    }
+    const msg = await until(() => prompts.find((p) => p.text.includes('sent back card oc-returned')));
+    assert.equal(msg.id, 'ses_1');
+    const readAt = async () => (await h.card('oc-returned'))?.returnNotices?.at(-1)?.readAt;
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(await readAt(), undefined);
+    await hooks['chat.message']!({ sessionID: 'ses_1' }, { message: {} as never, parts: [{ type: 'text', text: msg.text }] as never });
+    await until(readAt);
   });
 
   it('follows a session that lost its card to a hand-over, so the departure notice reaches it', async () => {
