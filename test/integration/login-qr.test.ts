@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import type { Storage } from '../../src/core/storage.ts';
+import { fakeBrowser } from './fake-browser.ts';
 import { runCli, start, until } from './harness.ts';
 
 /** The long code of a sign-in link, which is the part that signs a device in. */
@@ -71,10 +72,11 @@ describe('the sign-in link a terminal prints', () => {
       // address is not, and the same inbox answers there.
       if (process.platform === 'win32') return;
       const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-opener-'));
-      const opened = path.join(bin, 'opened');
-      for (const name of ['xdg-open', 'open']) fs.writeFileSync(path.join(bin, name), `#!/bin/sh\nprintf %s "$1" > ${opened}\n`, { mode: 0o755 });
+      const browser = fakeBrowser(bin);
       await runCli({ ...env, PATH: `${bin}:${process.env['PATH'] ?? ''}` }, 'open');
-      const target = await until(() => (fs.existsSync(opened) ? fs.readFileSync(opened, 'utf8') : undefined), 5000);
+      const target = await until(browser.reached, 5000);
+      assert.doesNotMatch(browser.args() ?? '', /signin=/, 'the sign-in code is in the arguments of the opener');
+      assert.match(target, CODE);
       const openedUrl = new URL(target);
       assert.match(openedUrl.hostname, /^(127\.0\.0\.1|localhost|\[::1\])$/, `${target} is a loopback address, which a browser treats as a secure context`);
       assert.equal(openedUrl.port, new URL(h.server.url).port);
