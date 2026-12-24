@@ -13,6 +13,7 @@ import { installWrap } from './wrap.js';
 import { Diff } from './diff-view.js';
 import { groupCode, readSignIn } from './sign-in.js';
 import { imageSize, naturalSize, zoomSize, zoomedSvg } from './zoom.js';
+import { focusTaken, useFrameFocus } from './frame-focus.js';
 import { ANSWER_STAYS, outwardWords, CEILINGS, DEFAULT_CEILING, FEEDBACK_WORD, clock, DISMISS, accessCandidates, accessValue, candidateDetail, candidateGroups, candidateKey, revocableGrants, answerValues, APPROVAL_CHARS, approvalEdit, approvalPlace, sealedNowhere, secretFieldsOf, approvalResult, approvalValues, cardSource, changeSteps, describe, formValues, guidanceDiff, optionId, optionValue, ownCardId, parseSource, pushbackKey, questionRecommendations, recommendedOptions, wordDiff } from './answers.js';
 
 import { agentName, pickerName, cardOrigin, presenceOf, splitPath, triageState, waitingAnswer } from './queue.js';
@@ -1694,11 +1695,25 @@ export const FRAME_BRIDGE = '<script>window.yourAttention={answer:function(v,c){
   + 'addEventListener("click",function(e){var a=e.target.closest&&e.target.closest("a[href]");if(!a||a.href.indexOf("https://herdr.invalid/v1/")!==0)return;'
   + 'e.preventDefault();parent.postMessage({yourAttention:"session",href:a.href},"*")},true);'
   // The page's Send answer asks the frame for its form: every named field, a radio's picked value, each checked box.
-  + 'addEventListener("message",function(e){if(e.source!==parent||!e.data||e.data.yourAttention!=="collect")return;var v={};'
+  + '(function(){function fields(){var v={};'
   + 'document.querySelectorAll("input[name],select[name],textarea[name]").forEach(function(el){var n=el.name,t=el.type;'
   + 'if(t==="radio"){if(el.checked)v[n]=el.value}else if(t==="checkbox"){if(el.checked)(v[n]=v[n]||[]).push(el.value)}'
   + 'else if(t==="button"||t==="submit"||t==="reset"||t==="hidden"){}else if(el.multiple){v[n]=[].map.call(el.selectedOptions,function(o){return o.value})}'
-  + 'else if(el.value!=="")v[n]=el.value});parent.postMessage({yourAttention:"collected",id:e.data.id,values:v},"*")});<\/script>';
+  + 'else if(el.value!=="")v[n]=el.value});return v}'
+  // The page puts the frame away while the person is in some of its fields, so the frame reports its form when the page
+  // asks at the load, and after each change, click and key, since the card's own script may set a field then. The page
+  // gives the last report to the frame it shows next.
+  + 'function said(){parent.postMessage({yourAttention:"form",values:fields()},"*")}'
+  + '["input","change","click","keyup"].forEach(function(t){addEventListener(t,function(){setTimeout(said)})});'
+  + 'function fill(v){document.querySelectorAll("input[name],select[name],textarea[name]").forEach(function(el){var n=el.name,t=el.type,x=v[n];'
+  + 'if(t==="radio"){el.checked=x===el.value}else if(t==="checkbox"){el.checked=Array.isArray(x)&&x.indexOf(el.value)>=0}'
+  + 'else if(t==="button"||t==="submit"||t==="reset"||t==="hidden"||t==="file"){}'
+  + 'else if(el.multiple){[].forEach.call(el.options,function(o){o.selected=Array.isArray(x)&&x.indexOf(o.value)>=0})}else el.value=x===undefined?"":x})}'
+  + 'addEventListener("message",function(e){if(e.source!==parent||!e.data)return;'
+  + 'if(e.data.yourAttention==="fill"){if(e.data.values)fill(e.data.values);said()}'
+  + 'if(e.data.yourAttention==="enter"){var a=[].filter.call(document.querySelectorAll("a[href],button,input,select,textarea,[tabindex]"),'
+  + 'function(x){return !x.disabled&&x.tabIndex>=0&&x.getClientRects().length});if(a.length)a[e.data.last?a.length-1:0].focus()}'
+  + 'if(e.data.yourAttention==="collect")parent.postMessage({yourAttention:"collected",id:e.data.id,values:fields()},"*")})})();<\/script>';
 /**
  * The app's text styles for an HTML card, placed after the agent's own CSS: its font, weight, spacing, text size and
  * colors, with the dim color for body text and the bright one for headings and bold words, and the code font for code. The agent keeps its layout, but every card reads the same as the rest of the inbox.
@@ -1798,19 +1813,22 @@ function sampleWhileShown(frameRef) {
 /**
  * Why the page drops a message of this frame, or null when the message follows a gesture inside it: `not-active` when the
  * page holds no user activation, `no-focus` when the card's frame does not hold the focus, `page-activation` when the
- * page's own gesture may explain the activation, and `other-frame` when a gesture in another frame may. A message that
+ * page's own gesture may explain the activation, `other-frame` when a gesture in another frame may, and `taken-focus` when
+ * the card's script took the focus. A message that
  * comes within the activation of such a gesture waits once, for what remains of it, and calls `onWait`. At the end of
  * that wait it goes only if no such gesture came meanwhile and the page is still active, so a wait never starts again. A
  * refusal at the end of a wait reads `refused-after-wait`, then its cause.
  */
-export function frameGesture(frame, onWait) {
+export function frameGesture(frame, cardId, onWait) {
   if (!navigator.userActivation?.isActive) return Promise.resolve('not-active');
   if (document.activeElement !== frame) return Promise.resolve('no-focus');
+  const taken = focusTaken(cardId);
+  if (taken.held) return Promise.resolve('taken-focus');
   sampleFocus(frame);
   const page = pageGestureAt;
   const other = otherFrameAt;
-  const why = () => (other > page ? 'other-frame' : 'page-activation');
-  const wait = Math.max(page, other) + ACTIVATION_MS - performance.now();
+  const why = () => (taken.at > Math.max(page, other) ? 'taken-focus' : other > page ? 'other-frame' : 'page-activation');
+  const wait = Math.max(page, other, taken.at) + ACTIVATION_MS - performance.now();
   if (wait <= 0) return Promise.resolve(null);
   onWait?.();
   // A wait that ends in a refusal says so first, so the console tells a refused click from one the page never waited on.
@@ -1818,7 +1836,9 @@ export function frameGesture(frame, onWait) {
     sampleFocus(frame);
     if (pageGestureAt > page) return resolve('refused-after-wait, page-activation');
     if (otherFrameAt > other) return resolve('refused-after-wait, other-frame');
-    resolve(navigator.userActivation?.isActive ? null : `refused-after-wait, ${why()}`);
+    if (!navigator.userActivation?.isActive) return resolve(`refused-after-wait, ${why()}`);
+    if (!frame.isConnected || focusTaken(cardId).held || focusTaken(cardId).at > taken.at) return resolve('refused-after-wait, taken-focus');
+    resolve(null);
   }, wait));
 }
 /** The tallest frame the page makes, so a card cannot grow the page without bound. The frame's height also takes its 2px of border. */
@@ -1872,6 +1892,15 @@ export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, onForward
   const fontStyle = React.useMemo(() => font && frameFontStyle(font, card.html), [font, card.html]);
   const [checking, setChecking] = React.useState(0);
   const [refused, setRefused] = React.useState(false);
+  const place = React.useRef(null);
+  const { halted, away, showAgain } = useFrameFocus({ frameRef: ref, card, drawn: fontStyle !== null && (always || once === card.id), lastGesture: () => pageGestureAt, activationMs: ACTIVATION_MS, onReturn: () => setRefused(true) });
+  // The form as the card last reported it, for a frame the page put away and for the one that follows it.
+  const form = React.useRef(null);
+  // Whether the frame on the page has loaded and holds that form, so it can answer for it.
+  const ready = React.useRef(false);
+  // A revision that leaves the HTML alone loads no new frame, so the form stays the one on screen.
+  React.useLayoutEffect(() => { form.current = null; ready.current = false; }, [card.id, card.html]);
+  React.useLayoutEffect(() => { if (halted || away) ready.current = false; }, [halted, away]);
   React.useEffect(() => setAlways(allowed), [allowed]);
   React.useEffect(() => {
     let live = true;
@@ -1881,7 +1910,7 @@ export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, onForward
     // gets one line in the console.
     const gestured = (kind) => {
       let waited = false;
-      return frameGesture(ref.current, () => { if (!waited && live) { waited = true; setChecking((n) => n + 1); } }).then((why) => {
+      return frameGesture(ref.current, card.id, () => { if (!waited && live) { waited = true; setChecking((n) => n + 1); } }).then((why) => {
         if (waited && live) setChecking((n) => n - 1);
         if (why && live) console.warn(`your-attention: ignored ${kind} from the frame of card ${card.id} (${why}): no user activation inside the card`);
         // The person may have clicked the card's own button, so the page says how to answer instead.
@@ -1893,6 +1922,7 @@ export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, onForward
       if (!ref.current || e.source !== ref.current.contentWindow || !e.data) return;
       if (e.data.yourAttention === 'height') { const px = Number(e.data.height); if (px > 0) setHeight(Math.min(px, MAX_FRAME_HEIGHT)); return; }
       const values = typeof e.data.values === 'object' && e.data.values ? e.data.values : {};
+      if (e.data.yourAttention === 'form') { form.current = values; return; }
       if (e.data.yourAttention === 'session') {
         const href = e.data.href;
         if (typeof href === 'string' && SESSION_LINK.test(href)) gestured('a session link').then((ok) => { if (ok) openSessionLink(href, ref.current, card.id, onOpenError); });
@@ -1906,7 +1936,7 @@ export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, onForward
         if (!ok) return;
         // An answer from the card's own button carries the comment from the page's box too. The comment stays this device's
         // draft until the inbox takes the answer.
-        onAnswer(values, [comment, commentRef.current.trim()].filter(Boolean).join('\n'))
+        onAnswer(values, [comment, commentRef.current.trim()].filter(Boolean).join('\n'), { fromFrame: true })
           .then((done) => { if (done) store.del(draftKey); }, () => {});
       });
     };
@@ -1915,10 +1945,11 @@ export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, onForward
     return () => { live = false; stopSampling(); setChecking(0); setRefused(false); window.removeEventListener('message', listen); };
   }, [card.id, card.version]);
   const allow = (on) => { setAlways(on); setAllowHtml(on); };
-  // Send answer takes what the frame's form holds, or nothing when the frame is hidden or does not reply.
+  // Send answer takes what the frame's form holds, or what it last held when the page put the frame away or stopped it, or
+  // nothing when the frame is hidden or does not reply.
   const collect = () => new Promise((resolve) => {
     const frame = ref.current && ref.current.contentWindow;
-    if (!frame) return resolve({});
+    if (!frame || !ready.current) return resolve(form.current || {});
     const id = Math.random().toString(36).slice(2);
     const done = (v) => { pending.current.delete(id); clearTimeout(timer); resolve(v); };
     const timer = setTimeout(() => done({}), 1500);
@@ -1945,7 +1976,12 @@ export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, onForward
   }
   return h(React.Fragment, null,
     // The new tab leaves the sandbox, so the linked page works as it does anywhere. It opens without a reference back to this page.
-    fontStyle !== null && h('iframe', { ref, className: 'html-card', style: height ? { height: `calc(${height}px + 2px)` } : undefined, sandbox: 'allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox', srcDoc: FRAME_POLICY + FRAME_LINKS + FRAME_BRIDGE + fontStyle + card.html + frameTheme(), title: card.title }),
+    // Tab does not stop on this group. It takes the focus when the button that brings the page back goes away.
+    h('div', { ref: place, className: 'html-page', role: 'group', 'aria-label': 'The card\'s page', tabIndex: -1 },
+    halted && h('div', { className: 'note warn html-stopped', role: 'status' }, 'This page took the keyboard from the inbox, so the inbox stopped it. What you typed is still here.',
+      h('button', { type: 'button', className: 'btn', onClick: () => { showAgain(); place.current.focus({ preventScroll: true }); } }, 'Show the page again')),
+    away && !halted && h('div', { className: 'note html-away', style: height ? { height: `calc(${height}px + 2px)` } : undefined }, 'The card\'s page is away while you type here, and comes back when you leave this field.'),
+    fontStyle !== null && !halted && !away && h('iframe', { ref, onLoad: (e) => { ready.current = true; e.target.contentWindow.postMessage({ yourAttention: 'fill', values: form.current }, '*'); }, className: 'html-card', style: height ? { height: `calc(${height}px + 2px)` } : undefined, sandbox: 'allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox', srcDoc: FRAME_POLICY + FRAME_LINKS + FRAME_BRIDGE + fontStyle + card.html + frameTheme(), title: card.title })),
     always
       ? h('button', { type: 'button', className: 'link html-off', onClick: () => { setOnce(null); allow(false); } }, 'Stop showing HTML cards')
       : h('button', { type: 'button', className: 'link html-off', onClick: () => allow(true) }, 'Always show HTML cards'),

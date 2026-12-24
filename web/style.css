@@ -282,7 +282,11 @@
   .note.warn { background: var(--warn-bg); color: var(--warn); }
   .note.ok { background: var(--ok-bg); color: var(--ok); }
   .note.late { background: var(--info-bg); color: var(--info); }
-  .html-gate { white-space: normal; }
+  .html-gate, .html-stopped, .html-away { white-space: normal; }
+  .html-stopped .btn { margin-left: 8px; }
+  .html-away { box-sizing: border-box; }
+  .html-page { border-radius: 8px; outline: none; }
+  .html-page:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
   .html-gate p { margin: 0 0 10px; }
   .html-gate-actions { display: flex; flex-wrap: wrap; gap: 8px; }
   button.link { background: none; border: 0; padding: 6px 0; color: var(--muted); text-decoration: underline; cursor: pointer; font: inherit; font-size: calc(13px * var(--text-scale)); }

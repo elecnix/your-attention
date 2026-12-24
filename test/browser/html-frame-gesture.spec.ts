@@ -95,6 +95,14 @@ async function centre(locator: Locator): Promise<{ x: number; y: number }> {
   return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
 }
 
+/** Click in the card within five seconds of using a field of the page: the click gives the focus back to the page. */
+async function leaveField(page: Page) {
+  await page.waitForTimeout(100);
+  const at = await centre(page.locator('iframe.html-card'));
+  await page.mouse.click(at.x, at.y);
+  await expect(page.locator('.html-refused')).toHaveText(REFUSED);
+}
+
 /** Click twice at a point, as a person does: the second click moves no focus, so the page sees no event for it. */
 async function clickTwice(page: Page, at: { x: number; y: number }) {
   for (let i = 0; i < 2; i++) { await page.mouse.click(at.x, at.y); await page.waitForTimeout(300); }
@@ -183,6 +191,8 @@ test('a held answer ends with the refusal line when the person clicks into the P
   await page.mouse.click(box.x, box.y);
   await page.waitForTimeout(300);
   await page.mouse.click(button.x, button.y);
+  await page.waitForTimeout(300);
+  await page.mouse.click(button.x, button.y);
   await page.waitForTimeout(1_000);
   await page.mouse.click(pdf.x, pdf.y);
   await expect.poll(() => ignored(lines, 'held-pdf', 'other-frame').length, { timeout: 6_000 }).toBe(1);
@@ -256,6 +266,7 @@ test('holds an answer message from a click inside the card that follows a key th
   await afterLoad(page);
   // End grants the page a user activation, so the card's answer waits until it ends.
   await box.press('End');
+  await leaveField(page);
   await frame.locator('#b').click();
   await expect(page.locator('.html-checking')).toHaveText(WAITING);
   await expect.poll(async () => (await inbox.state()).answers['keyed'], { timeout: 10_000 }).toEqual(expect.objectContaining({ values: { colour: 'blue' }, comment: 'Blue.' }));
@@ -357,8 +368,10 @@ test('holds a message from the card only for what remains of the page\'s own act
   await inbox.open(page);
   const frame = await htmlCardFrame(page);
   await afterLoad(page);
-  const gesture = Date.now();
   await page.locator('.html-answer textarea').click();
+  // The page's last gesture is the click that leaves the field, which comes just after this.
+  const gesture = Date.now();
+  await leaveField(page);
   await page.waitForTimeout(1_000);
   await frame.locator('#go').click();
   await expect(page.locator('.html-checking')).toHaveText(WAITING);
@@ -378,6 +391,7 @@ test('sends an answer message from a click inside the card that follows the pers
   await pastLoadWindow(page);
   await page.locator('.html-answer textarea').fill('Green, please.');
   await page.locator('.html-answer textarea').press('End');
+  await leaveField(page);
   await (await htmlCardFrame(page)).locator('#b').click();
   await expect(page.locator('.html-checking')).toHaveText(WAITING);
   await expect.poll(async () => (await inbox.state()).answers['typed'], { timeout: 15_000 }).toEqual(expect.objectContaining({ values: { colour: 'green' }, comment: 'Green, please.' }));
@@ -391,6 +405,7 @@ test('a revision of the card clears the waiting line of a message it held', asyn
   const frame = await htmlCardFrame(page);
   await afterLoad(page);
   await page.locator('.html-answer textarea').click();
+  await leaveField(page);
   await frame.locator('#b').click();
   await expect(page.locator('.html-checking')).toHaveText(WAITING);
   await inbox.agent.post({ id: 'revised', agent: 's-gesture', title: 'Pick a colour', html: '<p>Second version</p>', priority: 'now' });
@@ -492,6 +507,7 @@ test.describe('on a phone', () => {
     await afterLoad(page);
     // A tap grants the page a user activation, so the card's answer waits until it ends.
     await page.locator('.html-answer textarea').tap();
+    await leaveField(page);
     await frame.locator('#b').tap();
     await expect(page.locator('.html-checking')).toHaveText(WAITING);
     await expect.poll(async () => (await inbox.state()).answers['page-tap']?.values, { timeout: 10_000 }).toEqual({ colour: 'blue' });
