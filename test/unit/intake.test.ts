@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { InboxError } from '../../src/core/errors.ts';
-import { draftBody, type BodyContent, type Catalog } from '../../src/core/intake.ts';
+import { draftBody, draftHistory, draftTags, type BodyContent, type Catalog, type TagRules } from '../../src/core/intake.ts';
+import type { Card } from '../../src/core/types.ts';
 
 const WIDGETS: Record<string, { source: string; response?: string }> = {
   note: { source: 'root = TextContent({{text}})', response: 'Read: {{text}}' },
@@ -96,5 +97,52 @@ describe('the body of a card that names a template', () => {
   it('is refused for a template or a version nobody saved', () => {
     assert.throws(() => draftBody({ kind: 'post', template: { name: 'nope' } }, undefined, catalog), (e: InboxError) => e.status === 404 && e.message === 'unknown template');
     assert.throws(() => draftBody({ kind: 'post', template: { name: 'review', version: 9 } }, undefined, catalog), (e: InboxError) => e.status === 404 && e.message === 'unknown template version');
+  });
+});
+
+describe('the tags of a card an agent sends', () => {
+  const rules: TagRules = { defaults: { repo: 'acme/api', topic: 'billing' }, limit: 16, level: 'soon' };
+  const long = 'x'.repeat(17);
+
+  it('puts the agent\'s defaults under the tags a post names, and an empty value drops a default', () => {
+    assert.deepEqual(draftTags({ kind: 'post', tags: { topic: 'ops' } }, undefined, rules), { tags: { repo: 'acme/api', topic: 'ops' }, tagFrom: undefined });
+    assert.deepEqual(draftTags({ kind: 'post', tags: { topic: '', repo: '' } }, undefined, rules), { tags: undefined, tagFrom: undefined });
+  });
+
+  it('refuses the priority key and a side past the limit on a post, and never a default past it', () => {
+    assert.throws(() => draftTags({ kind: 'post', tags: { priority: 'P4' } }, undefined, rules), (e: InboxError) => e.status === 400 && /priority=soon on this card$/.test(e.message));
+    assert.throws(() => draftTags({ kind: 'post', tags: { topic: long } }, undefined, rules), { message: "tag topic is 17 characters, past this inbox's maxTagChars setting of 16" });
+    assert.throws(() => draftTags({ kind: 'post', tags: { [long]: 'v' } }, undefined, rules), /tag key x{17}… is 17 characters/);
+    assert.deepEqual(draftTags({ kind: 'post', tags: undefined }, undefined, { ...rules, defaults: { note: long } }).tags, { note: long });
+  });
+
+  it('takes the tags of a patch, and of a card outside the tag rules, as they are', () => {
+    const tags = { topic: long, priority: 'P4' };
+    assert.deepEqual(draftTags({ kind: 'patch', tags }, undefined, rules), { tags, tagFrom: undefined });
+    assert.deepEqual(draftTags({ kind: 'post', tags }, undefined, undefined), { tags, tagFrom: undefined });
+    assert.deepEqual(draftTags({ kind: 'patch', tags: undefined }, undefined, rules), { tags: undefined, tagFrom: undefined });
+  });
+
+  it('keeps who set a tag for the keys the card still has, on a post and on a patch', () => {
+    const before = { tagFrom: { repo: 'page', area: 'agent b' } };
+    for (const kind of ['post', 'patch'] as const) assert.deepEqual(draftTags({ kind, tags: { repo: 'acme/web' } }, before, { ...rules, defaults: {} }).tagFrom, { repo: 'page' });
+    assert.equal(draftTags({ kind: 'post', tags: undefined }, before, undefined).tagFrom, undefined);
+  });
+});
+
+describe('the history of a card', () => {
+  const shown = { title: 'q', text: 't', recommendation: 'r', body: 'b', html: 'h', options: [{ id: 'a', label: 'A' }], multiple: true, questions: [], approvals: [] };
+  const card = { id: 'c1', agent: 's1', token: 'ta', kind: 'ask', priority: 'soon', deliver: 'stream', replies: [], createdAt: 1, updatedAt: 7, version: 3, ...shown } as unknown as Card;
+
+  it('is empty for a new card, and a revision adds what the card said, at the time it said it', () => {
+    assert.equal(draftHistory(undefined), undefined);
+    assert.deepEqual(draftHistory(card), [{ version: 3, ...shown, at: 7 }]);
+  });
+
+  it('keeps the newest 20 versions, and leaves the stored list as it was', () => {
+    const history = Array.from({ length: 20 }, (_, i) => ({ version: i + 1, title: `v${i + 1}`, at: i }));
+    const next = draftHistory({ ...card, version: 21, history });
+    assert.deepEqual(next?.map((v) => v.version), Array.from({ length: 20 }, (_, i) => i + 2));
+    assert.equal(history.length, 20);
   });
 });

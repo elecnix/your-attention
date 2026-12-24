@@ -4,7 +4,8 @@
 // defect this file pins down.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { Inbox, PRIORITY_TAG } from '../../src/core/inbox.ts';
+import { Inbox } from '../../src/core/inbox.ts';
+import { PRIORITY_TAG } from '../../src/core/tags.ts';
 import { MemoryBlobs, MemoryStorage } from '../../src/core/storage.ts';
 import type { Card } from '../../src/core/types.ts';
 import { NOW, agent, setup } from './fixture.ts';

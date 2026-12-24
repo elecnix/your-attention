@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { SecretRequests } from '../../src/integrations/secrets.ts';
 import { httpInbox } from './fixture.ts';
-import { Inbox, mergeDefaultTags, type Caller } from '../../src/core/inbox.ts';
+import { Inbox, type Caller } from '../../src/core/inbox.ts';
+import { mergeDefaultTags } from '../../src/core/tags.ts';
 import { MemoryBlobs, MemoryStorage } from '../../src/core/storage.ts';
 import type { DefaultTags } from '../../src/core/types.ts';
 
