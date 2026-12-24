@@ -22,7 +22,7 @@ import { GRANT_MAX_MS, type AccessGrant, type SecretQuery, type SecretSources, t
 import { endReason, endSecret, initialCeiling, isGrantValue, MAX_RETENTION_MS, newSecretId, noteOpened, sameSealed, secretInfo, secretLive, TOMBSTONE_MS } from './secret-records.ts';
 import { MAX_DIAGRAMS, bodyProblemsMessage, checkDiagrams, diagramMessage, findDiagrams, requireChecked, type CheckedDiagrams, type DiagramCheck } from './diagrams.ts';
 import { attachmentName, attachmentType, checkAttachmentCount, cleanName, namedAttachments, plannedAttachments, typeFromName } from './attachments.ts';
-import { cardHeading, checkFields, draftAttachments, draftBody, draftCard, draftTags, patchRequest, type Catalog, type RequestKind, drawableOptions, storedString } from './intake.ts';
+import { cardHeading, checkFields, draftAttachments, draftBody, draftCard, draftTags, patchRequest, type Catalog, type RequestKind, drawableOptions, storedString, stateLabel } from './intake.ts';
 import { cleanOrigin, connectionOrigin } from './origin.ts';
 import { checkPullRequests } from './pull-requests.ts';
 import { seriesOf } from './series.ts';
@@ -2352,11 +2352,10 @@ export class Inbox {
   /** The agent sets a state label on its own card. An empty label clears it. */
   setStatus(caller: Caller, id: string, status: string): Card {
     const card = this.owned(caller, id);
-    const clean = String(status ?? '').trim().slice(0, 60);
     // A label that does not change the card leaves its moment alone, so a repeated write does not move the card up the
     // person's last-modified list. The write is one synchronous step, so the moment cannot interleave with another.
-    const label = clean || undefined;
-    const next = { ...card, status: label, statusAt: label === card.status ? card.statusAt : label ? this.now() : undefined };
+    const label = stateLabel(String(status ?? ''));
+    const next = { ...card, status: label, statusAt: label === stateLabel(card.status) ? card.statusAt : label ? this.now() : undefined };
     this.store.put('cards', id, next);
     this.emit({ type: 'change', card: id });
     return next;
