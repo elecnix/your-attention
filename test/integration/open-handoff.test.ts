@@ -110,6 +110,21 @@ describe('the address open gives the browser', () => {
     assert.equal(await handed, 'sent');
   });
 
+  // A redirect queued behind an earlier answer on the same connection never goes out, although its response closes.
+  it('does not say sent when the redirect was queued and never written', async () => {
+    const { address, handed } = await started({ owns: yes, waitMs: 5_000 });
+    const { port, pathname, host } = new URL(address);
+    const socket = net.connect(Number(port), '127.0.0.1');
+    let reply = '';
+    socket.on('error', () => {}).on('data', (d) => { reply += d; });
+    await new Promise((resolve) => socket.once('connect', resolve));
+    const ask = (at: string) => `GET ${at} HTTP/1.1\r\nHost: ${host}\r\n\r\n`;
+    socket.write(ask('/favicon.ico') + ask(pathname));
+    assert.equal(await handed, 'unfetched');
+    assert.equal(reply.includes('one-time-code'), false);
+    socket.destroy();
+  });
+
   it('runs its stand-in browser from a folder whose name has a quote', { skip: process.platform === 'win32' ? 'the stand-in is a shell script' : false }, async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ya-it's-"));
     try {
