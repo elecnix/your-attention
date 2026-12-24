@@ -10,7 +10,6 @@ import { after, before, test } from 'node:test';
 import { KEY_LEFT_OUT, KEY_MISSING, LOGIN_ARGV, OPEN_SEALED } from '../../src/inbox-key.ts';
 import { InboxApi } from '../../src/tui/api.ts';
 import { sealedStub, type SealedStub } from '../sealed-stub.ts';
-import { wholeLine } from '../whole-line.ts';
 import { ROOT, runCli, runCliWithInput, start, until, type Harness } from './harness.ts';
 
 const KEY = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url');
@@ -312,7 +311,7 @@ test('open launches the browser without the key, and names the way to the key fo
   const plainMachine = machine({ 'owner.json': { url: plain.url, token: h.server.ownerToken } });
   const open = (m: ReturnType<typeof machine>) => runCli({ ...m.env, PATH: `${bin}${path.delimiter}${process.env['PATH'] ?? ''}` }, 'open');
   const launched = async (): Promise<string> => {
-    const text = await wholeLine(record, 10_000);
+    const text = await until(() => (fs.existsSync(record) ? fs.readFileSync(record, 'utf8') : undefined), 10_000, 'the launcher');
     fs.rmSync(record);
     return text;
   };
