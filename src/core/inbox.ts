@@ -1379,7 +1379,7 @@ export class Inbox {
     // never reads another client's card.
     const named = patched?.card ?? (input.id !== undefined ? this.store.get<Card>('cards', String(input.id)) : undefined);
     const kept = named && (named.token === caller.token || caller.role === 'owner') ? named : undefined;
-    const files = Array.isArray(input.attachments) && !patched ? plannedAttachments(input.attachments) : kept?.attachments ?? [];
+    const files = Array.isArray(input.attachments) && !patched ? plannedAttachments(input.attachments, kept?.attachments) : kept?.attachments ?? [];
     return { text: input.text, recommendation: input.recommendation, body: this.shownBody(input), attachments: namedAttachments(files) };
   }
 
