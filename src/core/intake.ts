@@ -41,9 +41,43 @@ export function checkFields(input: NewCard): Card['pullRequests'] {
   if (input.rating !== undefined && !(Number.isInteger(input.rating) && input.rating >= 1 && input.rating <= 5)) throw new InboxError(400, 'rating must be 1 to 5');
   if (input.secretMaxAge !== undefined && !(Number.isInteger(input.secretMaxAge) && input.secretMaxAge > 0)) throw new InboxError(400, 'secretMaxAge must be a whole number of milliseconds above 0');
   if (!input.multiple && Array.isArray(input.options) && input.options.filter((o) => o?.recommended === true).length > 1) throw new InboxError(400, 'a card without multiple takes at most one recommended option');
+  checkKind(input.kind);
+  checkOptions(input.options);
+  checkString('text', input.text);
+  checkString('status', input.status);
   checkQuestions(input.questions);
   checkPlacements(input, input.kind ?? 'ask');
   return input.pullRequests === undefined ? undefined : checkPullRequests(input.pullRequests);
+}
+
+/** The kinds a post names. `secret` is left to the refusal that says where the secret card went. */
+const KINDS: readonly string[] = ['ask', 'blocked', 'system'] satisfies CardKind[];
+
+function checkKind(kind: unknown): void {
+  if (kind !== undefined && kind !== null && kind !== 'secret' && !KINDS.includes(kind as string)) throw new InboxError(400, `kind must be one of ${KINDS.join(', ')}`);
+}
+
+function checkString(field: string, value: unknown): void {
+  if (value !== undefined && value !== null && typeof value !== 'string') throw new InboxError(400, `${field} must be a string`);
+}
+
+/** A stored card's text or status, or none where an inbox that checked less stored something else. */
+export const storedString = (value: unknown): string | undefined => (typeof value === 'string' ? value : undefined);
+
+/** The page draws each option by its label. `null` is taken as no options, as a missing field is. */
+function checkOptions(options: unknown): void {
+  if (options === undefined || options === null) return;
+  if (!Array.isArray(options)) throw new InboxError(400, 'options must be a list of {label, description, recommended}');
+  options.forEach((o: Partial<Option> | null, i) => {
+    if (typeof o?.label !== 'string') throw new InboxError(400, `option ${i + 1}: each option needs a label`);
+  });
+}
+
+/** The entries of a stored card's options that have a label, or none where an inbox that checked less stored no such entry. */
+export function drawableOptions(options: unknown): Option[] | undefined {
+  if (!Array.isArray(options)) return undefined;
+  const labelled = options.filter((o): o is Option => typeof o?.label === 'string');
+  return labelled.length || !options.length ? labelled : undefined;
 }
 
 /** The page draws each question from these fields, and the answer picks an option by its label, so two options with one label could not be told apart. */
@@ -250,7 +284,7 @@ export function draftCard(request: NewCard, stored: Card | undefined, facts: Car
     priority,
     // The card that answers the inbox's ask is marked as it is stored, like its priority, and a later patch keeps it.
     asked: request.asked === true ? true : undefined,
-    status: request.status ?? stored?.status,
+    status: request.status ?? storedString(stored?.status),
     expiresAt: request.expiresAt,
     rating: request.rating,
     // The inbox holds a typed value's record to the same 24 hours it holds any grant to. A revision that leaves it out
@@ -293,7 +327,10 @@ export function draftCard(request: NewCard, stored: Card | undefined, facts: Car
  * writes. `draftCard` reads none of the rest from a request. */
 export function patchRequest(stored: Card): NewCard {
   const { token: _t, version: _v, createdAt: _c, updatedAt: _u, closed: _cl, replies: _r, history: _h, triage: _tr, followedBy: _fb, broadcast: _b, template: _tp, attachments: _a, widgets: _w, responses: _rs, ...rest } = stored;
-  return rest;
+  // A patch keeps what it does not edit, so it leaves out options the post would now refuse.
+  // A kind the post would refuse goes too, so the card becomes an ask. A `secret` card keeps its kind, and its own refusal.
+  const kind = KINDS.includes(rest.kind) || rest.kind === 'secret' ? rest.kind : undefined;
+  return { ...rest, kind, options: drawableOptions(rest.options), text: storedString(rest.text), status: storedString(rest.status) } as NewCard;
 }
 
 /**
@@ -324,7 +361,7 @@ function withOptionIds(options: Option[] | undefined): Option[] | undefined {
  * labels keeps the pick resolving.
  */
 function withKeptOptionIds(options: Option[] | undefined, before: Card | undefined): Option[] | undefined {
-  if (!Array.isArray(options) || !before?.options) return options;
+  if (!Array.isArray(options) || !Array.isArray(before?.options)) return options;
   const byLabel = new Map(before.options.filter((o) => o && typeof o.id === 'string' && o.id).map((o) => [o.label, o.id!]));
   return options.map((o) => {
     if (!o || typeof o !== 'object' || (typeof o.id === 'string' && o.id)) return o;

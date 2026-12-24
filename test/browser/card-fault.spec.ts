@@ -47,9 +47,8 @@ for (const [what, options] of UNUSABLE) {
     await dialog.locator('input[value="s-other"]').check();
     const reply = page.waitForResponse((r) => r.url().endsWith('/v1/cards/bad/forward'));
     await dialog.getByRole('button', { name: 'Forward' }).click();
-    // The copy goes and the dialog closes, or the dialog says why it did not. The page stays either way.
-    if ((await reply).ok()) await expect(dialog).toHaveCount(0);
-    else await expect(dialog).toContainText('The card did not go');
+    expect((await reply).ok()).toBe(true);
+    await expect(dialog).toHaveCount(0);
     await expect(page.locator('.q', { hasText: 'Good card' })).toBeVisible();
     expect(errors).toEqual([]);
   });

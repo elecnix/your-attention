@@ -22,7 +22,7 @@ import { GRANT_MAX_MS, type AccessGrant, type SecretQuery, type SecretSources, t
 import { endReason, endSecret, initialCeiling, isGrantValue, MAX_RETENTION_MS, newSecretId, noteOpened, sameSealed, secretInfo, secretLive, TOMBSTONE_MS } from './secret-records.ts';
 import { MAX_DIAGRAMS, bodyProblemsMessage, checkDiagrams, diagramMessage, findDiagrams, requireChecked, type CheckedDiagrams, type DiagramCheck } from './diagrams.ts';
 import { attachmentName, attachmentType, checkAttachmentCount, cleanName, namedAttachments, plannedAttachments, typeFromName } from './attachments.ts';
-import { cardHeading, checkFields, draftAttachments, draftBody, draftCard, draftTags, patchRequest, type Catalog, type RequestKind } from './intake.ts';
+import { cardHeading, checkFields, draftAttachments, draftBody, draftCard, draftTags, patchRequest, type Catalog, type RequestKind, drawableOptions, storedString } from './intake.ts';
 import { cleanOrigin, connectionOrigin } from './origin.ts';
 import { checkPullRequests } from './pull-requests.ts';
 import { seriesOf } from './series.ts';
@@ -2276,7 +2276,8 @@ export class Inbox {
     // The line follows the card's state: once the person answered, the person will not see an edit of what the card says, and nobody
     // has to judge whether it matters. A patch of pullRequests alone asks the person nothing, so it passes.
     if (list.length && this.store.get<Answer>('answers', id)) throw new InboxError(409, ANSWERED_PATCH_REFUSAL(id));
-    let text = String((card as unknown as Record<string, unknown>)[f] ?? '');
+    // Every patch field holds a string, so anything else is what an inbox that checked less stored, and reads as empty.
+    let text = storedString((card as unknown as Record<string, unknown>)[f]) ?? '';
     for (const [i, e] of list.entries()) {
       const old = String(e?.old ?? '');
       // An empty old text fills a field that is empty.
@@ -2302,7 +2303,8 @@ export class Inbox {
     const nextPullRequests = hasField
       ? (pullRequests === null || (Array.isArray(pullRequests) && !pullRequests.length) ? undefined : checkPullRequests(pullRequests))
       : rest.pullRequests;
-    return { card, input: { ...rest, [f]: text, pullRequests: nextPullRequests } };
+    // A patch of pullRequests alone leaves the field as rest carries it, which drops a value that is not a string.
+    return { card, input: { ...rest, ...(list.length ? { [f]: text } : {}), pullRequests: nextPullRequests } };
   }
 
   /** Merge tags into a card that is already posted, so a card that went out without a topic can be found by a search
@@ -3079,7 +3081,8 @@ export class Inbox {
       const card = this.store.get<Card>('cards', id);
       if (!card || (caller.role !== 'owner' && card.token !== caller.token)) continue;
       const outcome = linkOutcome(card, this.store.get<Answer>('answers', id));
-      out.push([id, { title: card.title, ...(card.text ? { preview: card.text.slice(0, 300) } : {}), ...(card.archivedAt ? { archivedAt: card.archivedAt } : {}), outcome }]);
+      const text = storedString(card.text);
+      out.push([id, { title: card.title, ...(text ? { preview: text.slice(0, 300) } : {}), ...(card.archivedAt ? { archivedAt: card.archivedAt } : {}), outcome }]);
     }
     // fromEntries makes every id an own key, even one named like an Object property.
     return Object.fromEntries(out);
@@ -6440,7 +6443,7 @@ export function forwardedText(card: Card, note: string): string {
       : said;
   };
   const block = (label: string, said: string): string => (said ? `${label}\n\n${said}` : '');
-  const options = (card.options ?? []).map((o) => `- **${o.label}**${o.recommended ? ' (recommended)' : ''}${o.description ? `: ${o.description}` : ''}`).join('\n');
+  const options = (drawableOptions(card.options) ?? []).map((o) => `- **${o.label}**${o.recommended ? ' (recommended)' : ''}${o.description ? `: ${o.description}` : ''}`).join('\n');
   const questions = (card.questions ?? []).map((q, i) => {
     const choices = (q.options ?? []).map((o) => `  - ${o.label}${o.description ? `: ${o.description}` : ''}`).join('\n');
     return [`${i + 1}. **${q.header ? `${q.header}: ` : ''}${q.question}**`, kept(q.text), choices].filter(Boolean).join('\n');
@@ -6451,7 +6454,7 @@ export function forwardedText(card: Card, note: string): string {
   const parts = [
     `The person forwarded you a copy of card ${card.id}, "${card.title}", which stays with ${card.agent}. Its answer goes to that agent, and nothing about the card changed.`,
     note ? `The person wrote this with it:\n\n${note}` : '',
-    kept(card.text),
+    kept(storedString(card.text)),
     block('The card recommends:', kept(card.recommendation)),
     options ? `The card offers these answers:\n\n${options}` : '',
     questions ? `The card asks:\n\n${questions}` : '',
