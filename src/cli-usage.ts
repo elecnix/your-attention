@@ -265,12 +265,18 @@ export function usageLines(c: CommandUsage): string {
   return c.lines.map((l, i) => `${i ? '       ' : 'Usage: '}your-attention ${l.syntax}`).join('\n');
 }
 
+/** What a command's own --help says after its options. */
+const NOTES: Record<string, string> = {
+  open: 'The browser signs in through a one-time address on this computer, which waits a minute.\nLinux, macOS and Windows answer only a connection of your own user. Inside WSL, a browser on the\nWindows side is trusted by that address alone, which is a weaker check.',
+};
+
 /** What `your-attention <command> --help` prints: its usage, what each line does, and each option. */
 export function commandHelp(c: CommandUsage): string {
   const lines = c.lines.flatMap((l) => [`  your-attention ${l.syntax}`, ...l.summary.split('\n').map((s) => `      ${s}`)]);
   const options: [string, string][] = [...c.options, ['-h, --help', 'print this help']];
   const width = Math.max(...options.map(([f]) => f.length));
-  return ['Usage:', ...lines, '', 'Options:', ...options.map(([f, t]) => `  ${f.padEnd(width)}  ${t}`)].join('\n');
+  const note = NOTES[c.lines[0]!.syntax.split(' ')[0]!];
+  return ['Usage:', ...lines, '', 'Options:', ...options.map(([f, t]) => `  ${f.padEnd(width)}  ${t}`), ...(note ? ['', note] : [])].join('\n');
 }
 
 /** Print a usage mistake as one line, then the command's usage, to stderr, and exit 2. */

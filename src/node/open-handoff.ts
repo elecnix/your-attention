@@ -13,11 +13,10 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
-/** Whether the client end of a connection from 127.0.0.1:`peer` to 127.0.0.1:`port` belongs to this user: `true` for
- * this user's alone, `false` for another user's and for one it cannot tell, and `outside-wsl`, which is a refusal
- * too, where a browser outside WSL seems to be the client. It knows a connection by its two ports, so the caller asks
- * only about a client whose address is 127.0.0.1. */
-export type OwnerCheck = (peer: number, port: number) => Promise<boolean | 'outside-wsl'>;
+/** Whether the client end of a connection from 127.0.0.1:`peer` to 127.0.0.1:`port` belongs to this user. It answers
+ * false for another user's, and for one it cannot tell, except inside WSL, as `linuxOwner` says. It knows a
+ * connection by its two ports, so the caller asks only about a client whose address is 127.0.0.1. */
+export type OwnerCheck = (peer: number, port: number) => Promise<boolean>;
 
 /** `sent` once a browser has the link. `unchecked` when this computer cannot tell whose a connection is, `unopened`
  * when the opener failed, `refused` when only connections that could not be verified asked, and `unfetched` when
@@ -43,44 +42,50 @@ const procAddresses = (port: number, littleEndian: boolean): string[] => {
   return [`${ip}:${hex}`, `${mapped}:${hex}`];
 };
 
-/** The uid of each established client socket /proc/net/tcp shows for the connection. A closed socket has state 06 and
- * uid 0, so only state 01 counts. */
-function procOwners(table: string, peer: number, port: number, littleEndian = os.endianness() === 'LE'): string[] {
+/** The state and uid of each client socket /proc/net/tcp shows for the connection. */
+function procSockets(table: string, peer: number, port: number, littleEndian = os.endianness() === 'LE'): { state: string; uid: string }[] {
   const from = procAddresses(peer, littleEndian);
   const to = procAddresses(port, littleEndian);
-  return table.split('\n').map((line) => line.trim().split(/\s+/)).filter((c) => from.includes(c[1] ?? '') && to.includes(c[2] ?? '') && c[3] === '01').map((c) => c[7] ?? '');
+  return table.split('\n').map((line) => line.trim().split(/\s+/)).filter((c) => from.includes(c[1] ?? '') && to.includes(c[2] ?? '')).map((c) => ({ state: c[3] ?? '', uid: c[7] ?? '' }));
 }
 
-/** Whether /proc/net/tcp shows the established client socket, and shows it as `uid`'s. */
+/** Whether /proc/net/tcp shows the established client socket, and shows it as `uid`'s. A closed socket has state 06
+ * and uid 0, so only state 01 counts. */
 export function ownedInProcTable(table: string, peer: number, port: number, uid: number, littleEndian?: boolean): boolean {
-  const owners = procOwners(table, peer, port, littleEndian);
-  return owners.length > 0 && owners.every((owner) => owner === String(uid));
+  const owners = procSockets(table, peer, port, littleEndian).filter((s) => s.state === '01');
+  return owners.length > 0 && owners.every((s) => s.uid === String(uid));
 }
 
-/** The Linux answer, from the kernel's release, this user and the tables.
+/** Whether this is WSL, by the entry WSL registers to run Windows programs
+ * (https://wsl.dev/technical-documentation/interop/). Only root can register one, unlike an environment variable,
+ * which anything can set. A browser on the Windows side needs that entry to start. */
+export function insideWsl(binfmt = '/proc/sys/fs/binfmt_misc'): boolean {
+  return fs.existsSync(path.join(binfmt, 'WSLInterop'));
+}
+
+/** The Linux answer, from the tables, this user, and whether this is WSL.
  *
- * WSL's kernel release has "microsoft" in it. A browser on the Windows side of it has no socket of its own here. In
- * the default NAT mode, WSL's relay connects for it: RunLocalHostRelay in
- * https://github.com/microsoft/WSL/blob/master/src/linux/init/localhost.cpp, which sets no user, so its socket is
- * root's. That uid is read from the source, not observed. In the mirrored mode there may be no socket at all. */
-export function linuxOwner(peer: number, port: number, from: { release: string; uid: number; table: () => string; littleEndian?: boolean }): boolean | 'outside-wsl' {
-  const owners = procOwners(from.table(), peer, port, from.littleEndian);
-  if (owners.length > 0 && owners.every((owner) => owner === String(from.uid))) return true;
-  return /microsoft/i.test(from.release) && owners.every((owner) => owner === '0') ? 'outside-wsl' : false;
+ * A browser on the Windows side of WSL has no socket of its own here. In the default NAT mode, WSL's relay connects
+ * for it: RunLocalHostRelay in https://github.com/microsoft/WSL/blob/master/src/linux/init/localhost.cpp, which sets
+ * no user, so its socket is root's. That uid is read from the source, not observed. In the mirrored mode there may be
+ * no socket at all. So inside WSL a connection with no owner, or root's, is answered: the one-time address alone
+ * guards it, which is weaker than the check of the owner. A socket of any other user is refused, in every state,
+ * since one that has stopped sending can still read. */
+export function linuxOwner(peer: number, port: number, from: { wsl: boolean; uid: number; table: () => string; littleEndian?: boolean }): boolean {
+  const table = from.table();
+  if (!from.wsl) return ownedInProcTable(table, peer, port, from.uid, from.littleEndian);
+  return procSockets(table, peer, port, from.littleEndian).every((s) => s.uid === String(from.uid) || s.uid === '0');
 }
-
-export const REFUSED = 'A request for the sign-in link could not be verified as yours, and was refused. If that was your browser, press Ctrl+C and run `your-attention open --link`.';
-export const REFUSED_OUTSIDE_WSL = "Your browser seems to run outside WSL, so open can't confirm it is yours; use `your-attention open --link`.";
 
 const linux: OwnerCheck = async (peer, port) => {
   const read = (file: string): string => {
     try { return fs.readFileSync(file, 'utf8'); } catch { return ''; }
   };
-  const table = (): string => `${read('/proc/net/tcp')}\n${read('/proc/net/tcp6')}`;
-  // The kernel writes these tables as they are read, so one read can miss a row. A refusal is therefore read again.
-  let owner: boolean | 'outside-wsl' = false;
-  for (let i = 0; i < 3 && owner !== true; i++) owner = linuxOwner(peer, port, { release: os.release(), uid: process.getuid!(), table });
-  return owner;
+  const wsl = insideWsl();
+  const owns = (): boolean => linuxOwner(peer, port, { wsl, uid: process.getuid!(), table: () => `${read('/proc/net/tcp')}\n${read('/proc/net/tcp6')}` });
+  // The kernel writes these tables as they are read, so one read can miss a row. Where a missing row refuses, a
+  // refusal is read again. Inside WSL a missing row is accepted, so every read has to agree there.
+  return wsl ? [owns(), owns(), owns()].every(Boolean) : owns() || owns() || owns();
 };
 
 /** lsof lists the sockets of `-u` alone, with `-a` to require both that and the port. */
@@ -122,7 +127,7 @@ async function canCheck(port: number, owns: OwnerCheck): Promise<boolean> {
   const own = net.connect(port, '127.0.0.1');
   try {
     await new Promise<void>((resolve, reject) => own.once('connect', resolve).once('error', reject));
-    return (await owns(own.localPort!, port)) === true;
+    return await owns(own.localPort!, port);
   } catch {
     return false;
   } finally {
@@ -132,7 +137,7 @@ async function canCheck(port: number, owns: OwnerCheck): Promise<boolean> {
 
 /** Give `open` a one-time address on this computer that leads to `target`, and wait for the browser to ask for it.
  * `open` calls `failed` when its opener did. */
-export async function handOff(target: string, open: (address: string, failed: () => void) => void, { owns = ownerCheck, waitMs = WAIT_MS, onRefused = () => {} }: { owns?: OwnerCheck; waitMs?: number; onRefused?: (message: string) => void } = {}): Promise<HandOff> {
+export async function handOff(target: string, open: (address: string, failed: () => void) => void, { owns = ownerCheck, waitMs = WAIT_MS, onRefused = () => {} }: { owns?: OwnerCheck; waitMs?: number; onRefused?: () => void } = {}): Promise<HandOff> {
   const location = new URL(target).href;
   const secret = `/${randomBytes(16).toString('base64url')}`;
   const server = http.createServer();
@@ -169,8 +174,8 @@ export async function handOff(target: string, open: (address: string, failed: ()
         const owner = req.socket.remoteAddress === '127.0.0.1' && await owns(req.socket.remotePort!, port).catch(() => false);
         // A client that left during the check gets no answer, and the address stays for the next request.
         if (req.socket.destroyed) return;
-        if (owner !== true) {
-          if (!refused) onRefused(owner === 'outside-wsl' ? REFUSED_OUTSIDE_WSL : REFUSED);
+        if (!owner) {
+          if (!refused) onRefused();
           refused = true;
           return answer(res, 403, { 'content-type': 'text/plain; charset=utf-8' }, 'This browser could not be verified as yours. Run `your-attention open --link` and open the link it prints.\n');
         }
@@ -186,6 +191,9 @@ export async function handOff(target: string, open: (address: string, failed: ()
     });
   });
 }
+
+/** What the terminal says at the first request it refuses, while the command still waits. */
+export const REFUSED = 'A request for the sign-in link could not be verified as yours, and was refused. If that was your browser, press Ctrl+C and run `your-attention open --link`.';
 
 /** What the terminal says when no browser got the link. */
 export const HAND_OFF_ADVICE: Record<Exclude<HandOff, 'sent'>, string> = {

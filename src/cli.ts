@@ -16,7 +16,7 @@ import { homeDir, readHome, writePrivate } from './node/home.ts';
 import { ensureKek, OTP_KEK_FILE, readKek } from './node/otp-keys.ts';
 import { browserAddress, reachableAddress, selfAddress } from './node/addresses.ts';
 import { choosePin, httpPinApi, offerPin, terminal } from './node/pin-prompt.ts';
-import { HAND_OFF_ADVICE, handOff } from './node/open-handoff.ts';
+import { HAND_OFF_ADVICE, handOff, REFUSED } from './node/open-handoff.ts';
 import { NOTICE, askYesNo, queryUsage, summarize } from './node/telemetry.ts';
 import { keepEvent, unackedNotice, watchLine } from './watch.ts';
 import { versionLine } from './core/version.ts';
@@ -892,7 +892,7 @@ switch (command) {
     const handed = await handOff(own, (address, failed) => execFile(opener, [address], (err) => {
       // explorer ends with status 1 after it opened the address, so there only a failure to start counts.
       if (err && (process.platform !== 'win32' || typeof err.code === 'string')) failed();
-    }), { onRefused: (message) => console.error(message) });
+    }), { onRefused: () => console.error(REFUSED) });
     if (handed !== 'sent') fail(`${HAND_OFF_ADVICE[handed]} ${byHand}`);
     break;
   }

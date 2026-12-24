@@ -1,13 +1,14 @@
 // The one-time address `your-attention open` gives the platform's opener: one redirect, to the user who ran it.
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
+import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
-import { handOff, linuxOwner, ownedInProcTable, ownerCheck, pidInNetstat, REFUSED, REFUSED_OUTSIDE_WSL, type OwnerCheck } from '../../src/node/open-handoff.ts';
+import { handOff, insideWsl, linuxOwner, ownedInProcTable, ownerCheck, pidInNetstat, type OwnerCheck } from '../../src/node/open-handoff.ts';
 import { until } from './harness.ts';
 
 const run = promisify(execFile);
@@ -153,35 +154,63 @@ describe('the address open gives the browser', () => {
     assert.equal(await handed, 'sent');
   });
 
-  // Inside WSL, a browser outside it has no process of this user here: WSL's relay, which is root's, connects for it.
-  for (const [where, release, owner, outside] of [
-    ['inside WSL, with no process on this side', '5.15.167.4-microsoft-standard-WSL2', undefined, true],
-    ['inside WSL, through the relay of root', '5.15.167.4-microsoft-standard-WSL2', 0, true],
-    ['inside WSL, with another user on the connection', '5.15.167.4-microsoft-standard-WSL2', 1001, false],
-    ['on plain Linux, with no process on the connection', '6.11.0-26-generic', undefined, false],
-    ['on plain Linux, with root on the connection', '6.11.0-26-generic', 0, false],
+  // Inside WSL, a browser on the Windows side has no process of this user here: nothing holds the connection, or WSL's
+  // relay does, which is root's. There the one-time address has to do. Anywhere else both are refused.
+  for (const [where, wsl, owner, status] of [
+    ['inside WSL, with no process on this side', true, undefined, 302],
+    ['inside WSL, through the relay of root', true, 0, 302],
+    ['inside WSL, from this user', true, 1000, 302],
+    ['inside WSL, from another user', true, 1001, 403],
+    ['on plain Linux, with no process on the connection', false, undefined, 403],
+    ['on plain Linux, with root on the connection', false, 0, 403],
   ] as const) {
-    it(`names what refused a browser ${where}`, async () => {
-      const said: string[] = [];
+    it(`answers ${status} to a request ${where}`, async () => {
       let calls = 0;
       const row = (peer: number, port: number) => `0: 0100007F:${peer.toString(16).toUpperCase().padStart(4, '0')} 0100007F:${port.toString(16).toUpperCase().padStart(4, '0')} 01 0:0 0:0 0 ${owner} 0 1`;
       const { address, handed } = await started({
-        owns: async (peer, port) => (calls++ === 0 ? true : linuxOwner(peer, port, { release, uid: 1000, table: () => (owner === undefined ? '' : row(peer, port)), littleEndian: true })),
-        onRefused: (message) => said.push(message),
+        owns: async (peer, port) => (calls++ === 0 ? true : linuxOwner(peer, port, { wsl, uid: 1000, table: () => (owner === undefined ? '' : row(peer, port)), littleEndian: true })),
         waitMs: 300,
       });
-      assert.equal((await get(address)).status, 403);
-      assert.deepEqual(said, [outside ? REFUSED_OUTSIDE_WSL : REFUSED], 'said at once, while the command still waits');
-      assert.equal(await handed, 'refused');
+      assert.equal((await get(address)).status, status);
+      assert.equal(await handed, status === 302 ? 'sent' : 'refused');
     });
   }
 
-  it('accepts the connection of a command that runs as root, inside WSL too', () => {
+  // Another user could stop sending and keep reading, which leaves no established socket to find.
+  it('refuses another user whose socket is half closed, inside WSL too', { skip: process.platform === 'linux' ? false : 'reads the tables of Linux' }, async () => {
+    const server = net.createServer({ allowHalfOpen: true }, (c) => c.on('error', () => {}));
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as net.AddressInfo;
+    const client = net.connect({ port, host: '127.0.0.1', allowHalfOpen: true });
+    await new Promise((resolve) => client.once('connect', resolve));
+    const peer = client.localPort!;
+    client.end();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const table = () => fs.readFileSync('/proc/net/tcp', 'utf8');
+    const someoneElse = process.getuid!() + 1;
+    assert.equal(linuxOwner(peer, port, { wsl: true, uid: someoneElse, table }), false);
+    assert.equal(linuxOwner(peer, port, { wsl: false, uid: process.getuid!(), table }), false, 'nor is a half closed socket proof on plain Linux');
+    client.destroy();
+    server.close();
+  });
+
+  it('takes WSL from the entry the system registers, never from a variable alone', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-binfmt-'));
+    const before = process.env['WSL_DISTRO_NAME'];
+    process.env['WSL_DISTRO_NAME'] = 'Ubuntu';
+    try {
+      assert.equal(insideWsl(dir), false);
+      fs.writeFileSync(path.join(dir, 'WSLInterop'), 'enabled');
+      assert.equal(insideWsl(dir), true);
+    } finally {
+      if (before === undefined) delete process.env['WSL_DISTRO_NAME']; else process.env['WSL_DISTRO_NAME'] = before;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('accepts the connection of a command that runs as root', () => {
     const table = () => '0: 0100007F:9C40 0100007F:1388 01 0:0 0:0 0 0 0 1';
-    const at = (uid: number, rows = table) => linuxOwner(40000, 5000, { release: '5.15.167.4-microsoft-standard-WSL2', uid, table: rows, littleEndian: true });
-    assert.equal(at(0), true);
-    assert.equal(at(0, () => ''), 'outside-wsl');
-    assert.equal(at(0, () => table().replace(' 0 0 1', ' 1001 0 1')), false);
+    for (const wsl of [true, false]) assert.equal(linuxOwner(40000, 5000, { wsl, uid: 0, table, littleEndian: true }), true);
   });
 
   // Another user's request needs a second account, which a CI runner can give and a person's own machine must not.
