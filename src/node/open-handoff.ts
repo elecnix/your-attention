@@ -32,7 +32,8 @@ export const WAIT_MS = 60_000;
  * last line. Anything else gives nothing, which refuses: output cut short can name another process or user. */
 const run = (file: string, args: string[], timeout: number): Promise<{ lines: string[]; pid: number | undefined } | undefined> => new Promise((resolve) => {
   const child = execFile(file, args, { timeout, windowsHide: true, maxBuffer: 16 * 1024 * 1024 }, (err, out) => {
-    resolve(!err && (out === '' || out.endsWith('\n')) ? { lines: out.split(/\r?\n/).slice(0, -1), pid: child.pid } : undefined);
+    // A tool that caught the signal of the time limit reports no error, so `killed` is asked too.
+    resolve(!err && !child.killed && (out === '' || out.endsWith('\n')) ? { lines: out.split(/\r?\n/).slice(0, -1), pid: child.pid } : undefined);
   });
 });
 
@@ -82,10 +83,10 @@ export function insideWsl(binfmt = '/proc/sys/fs/binfmt_misc'): boolean {
  * since one that has stopped sending can still read. */
 export function linuxOwner(peer: number, port: number, from: { wsl: boolean; uid: number; table: () => string; littleEndian?: boolean; overflowUid?: () => string }): boolean {
   // A command that runs as the overflow user cannot tell its own sockets from those of every user the kernel does not
-  // name. Not knowing which uid that is refuses too.
+  // name. Not knowing which uid that is, whether the read fails or gives no number, refuses too.
   let unnamed: string;
   try { unnamed = (from.overflowUid ?? overflowUid)().trim(); } catch { return false; }
-  if (String(from.uid) === unnamed) return false;
+  if (!/^\d+$/.test(unnamed) || String(from.uid) === unnamed) return false;
   const table = from.table();
   if (!from.wsl) return ownedInProcTable(table, peer, port, from.uid, from.littleEndian);
   // This process holds its own end of the connection, so a table that lacks that row was not read whole.

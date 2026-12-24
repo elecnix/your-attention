@@ -262,6 +262,7 @@ describe('a command that runs as the overflow user', () => {
       const at = (uid: number, unnamed: () => string) => linuxOwner(40000, 5000, { wsl, uid, table: table(uid), littleEndian: true, overflowUid: unnamed });
       assert.equal(at(65534, () => '65534\n'), false);
       assert.equal(at(1000, () => { throw new Error('ENOENT'); }), false);
+      for (const garbled of ['', '\n', '655 34', 'x', '0xfffe', '-1']) assert.equal(at(65534, () => garbled), false, `read as ${JSON.stringify(garbled)}`);
       assert.equal(at(1000, () => '65534\n'), true);
     });
   }
@@ -281,6 +282,8 @@ describe('an lsof that did not finish', { skip: process.platform === 'win32' ? '
     assert.equal(await stand(`${line}\nkill -TERM $$`), false, 'ended by a signal');
     assert.equal(await stand(`${line}\nexec yes`), false, 'more output than is read');
     assert.equal(await lsofOwner(40000, 50000, '/nonexistent/lsof'), false, 'no tool');
+    // A tool that takes the signal of the timeout and ends with status 0 was still stopped.
+    assert.equal(await stand(`trap 'exit 0' TERM\n${line}\nsleep 5 &\nwait`, 200), false, 'stopped at the time limit');
   });
 
   it('refuses one that failed, or printed a line it does not know or did not end', async () => {
