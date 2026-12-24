@@ -23,7 +23,7 @@ import { endReason, endSecret, initialCeiling, isGrantValue, MAX_RETENTION_MS, n
 import { MAX_DIAGRAMS, bodyProblemsMessage, checkDiagrams, diagramMessage, findDiagrams, requireChecked, type CheckedDiagrams, type DiagramCheck } from './diagrams.ts';
 import { attachmentName, attachmentType, checkAttachmentCount, cleanName, namedAttachments, plannedAttachments, typeFromName } from './attachments.ts';
 import { draftAttachments, draftBody, draftHistory, draftTags, type Catalog, type RequestKind } from './intake.ts';
-import { checkTagSide, keptTagFrom, mergeDefaultTags, ownTags, PRIORITY_TAG, priorityTagMessage } from './tags.ts';
+import { checkTagSide, keptTagFrom, mergeDefaultTags, PRIORITY_TAG, priorityTagMessage, tagObject } from './tags.ts';
 import { BUILTIN_WIDGETS, placementMessage, placementsIn, respond, type WidgetSource } from './widgets.ts';
 import { WAITING_STATES, cardState, isWaiting, recipient } from './card-state.ts';
 import { clockOf, earlier, LiveIndexStorage, revokedUnannounced, type LiveCard, type LiveClock } from './live.ts';
@@ -2412,13 +2412,13 @@ export class Inbox {
   tagCard(caller: Caller, id: string, tags: unknown): Card {
     if (caller.role === 'extension') throw new InboxError(403, 'an extension tags no cards');
     const card = this.getCard(id);
-    if (!tags || typeof tags !== 'object' || Array.isArray(tags)) throw new InboxError(400, 'tags must be an object of tag keys and values');
+    const sent = tagObject(tags);
     const setter = this.store.get<Token>('tokens', caller.token)?.name ?? caller.role;
     const next = new Map(Object.entries(card.tags ?? {}));
     const from = new Map(Object.entries(card.tagFrom ?? {}));
     const added: string[] = [];
     const limit = this.maxTagChars();
-    for (const [k, raw] of Object.entries(tags)) {
+    for (const [k, raw] of Object.entries(sent)) {
       if (!k) throw new InboxError(400, 'each tag needs a key');
       if (k === PRIORITY_TAG) throw new InboxError(400, priorityTagMessage(this.effectivePriority(card)));
       checkTagSide(k, `tag key ${k.slice(0, 20)}…`, limit);
@@ -4886,8 +4886,7 @@ export class Inbox {
     const tags: Record<string, DefaultTag> = input.clear === true ? {} : { ...(agents[agent] ?? {}) };
     const limit = this.maxTagChars();
     if (input.tags !== undefined) {
-      if (!input.tags || typeof input.tags !== 'object' || Array.isArray(input.tags)) throw new InboxError(400, 'tags must be an object of tag keys and values');
-      for (const [k, v] of Object.entries(input.tags)) {
+      for (const [k, v] of Object.entries(tagObject(input.tags))) {
         if (!k) throw new InboxError(400, 'each tag needs a key');
         if (k === PRIORITY_TAG) throw new InboxError(400, priorityTagMessage());
         checkTagSide(k, `tag key ${k.slice(0, 20)}…`, limit);
@@ -4926,7 +4925,7 @@ export class Inbox {
    * the reply, so an agent knows what it inherited without reading the card back. */
   inheritedTags(caller: Caller, input: NewCard): string[] {
     if (caller.token === '' || (input.kind ?? 'ask') === 'system') return [];
-    return mergeDefaultTags(this.tagValues(caller.token, String(input.agent ?? '').trim()), ownTags(input.tags)).inherited;
+    return mergeDefaultTags(this.tagValues(caller.token, String(input.agent ?? '').trim()), input.tags ?? undefined).inherited;
   }
 
   /** The defaults this token keeps for one agent id, by value. */
