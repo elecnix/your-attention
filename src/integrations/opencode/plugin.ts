@@ -120,10 +120,19 @@ export function createPlugin(z: unknown) {
       if (!stop || !box) return;
       void box.stream(agentOf(session), async (ev: AgentEvent) => {
         if (ev.type === 'guidance') { await send(session, `[your-attention] The person approved new card guidance, version ${ev.guidance.version}. Follow it from now on:\n${ev.guidance.text}`); return; }
-        if (ev.type === 'returned') { await send(session, `[your-attention] ${describeReturned(ev)}`); return; }
         if (ev.type === 'advice') { await send(session, `[your-attention] ${describeAdvice(ev)}`); return; }
-        // The inbox sends a sent card, and a notice, again on each connection until the session acknowledges it, so each
-        // note carries a receipt, and the acknowledgment waits until the conversation holds it, as an answer's does.
+        // The inbox sends a sent card, a return, and a notice, again on each connection until the session acknowledges it,
+        // so each note carries a receipt, and the acknowledgment waits until the conversation holds it, as an answer's does.
+        if (ev.type === 'returned') {
+          // `at` names the return this note tells of, not the card's newest close. An older inbox sends none, and has no
+          // return to mark read.
+          const at = ev.at;
+          if (at === undefined) { await send(session, `[your-attention] ${describeReturned(ev)}`); return; }
+          const receipt = `return ${ev.id}`;
+          pending.set(receipt, () => box.ackReturn({ card: { id: ev.card.id }, at }, ev));
+          await send(session, `[your-attention ${receipt}] ${describeReturned(ev)}`);
+          return;
+        }
         if (ev.type === 'card') {
           const receipt = `card ${ev.id}`;
           pending.set(receipt, () => box.ackSent(ev));
