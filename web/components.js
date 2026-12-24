@@ -1915,7 +1915,7 @@ export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, onForward
   // Whether the page took the focus back from the card, which the person who moved it there needs to read.
   const [moved, setMoved] = React.useState(false);
   const place = React.useRef(null);
-  const { halted, away, showAgain } = useFrameFocus({ frameRef: ref, card, drawn: fontStyle !== null && (always || once === card.id), lastGesture: () => pageGestureAt, activationMs: ACTIVATION_MS, placeRef: place, onReturn: () => setRefused(true), onMoved: setMoved });
+  const { halted, onApprove, away, showAgain } = useFrameFocus({ frameRef: ref, card, drawn: fontStyle !== null && (always || once === card.id), lastGesture: () => pageGestureAt, activationMs: ACTIVATION_MS, placeRef: place, onReturn: () => setRefused(true), onMoved: setMoved });
   // The form as the card last reported it, for a frame the page put away and for the one that follows it.
   const form = React.useRef(null);
   const formAtLoad = React.useRef(undefined);
@@ -2013,7 +2013,8 @@ export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, onForward
     // The new tab leaves the sandbox, so the linked page works as it does anywhere. It opens without a reference back to this page.
     // Tab does not stop on this group. It takes the focus when the button that brings the page back goes away.
     h(HtmlRemarks, { key: 'remarks', card, frameRef: ref, nonce, shown: fontStyle !== null && !halted && !away, ...remarks }, h('div', { ref: place, className: 'html-page', role: 'group', 'aria-label': 'The card\'s page', tabIndex: -1 },
-    halted && h('div', { className: 'note warn html-stopped', role: 'status' }, 'The keyboard moved into this page without a click or the Tab key, so the inbox stopped it. What you typed is still here. To use the page, show it again and press Tab.',
+    halted && h('div', { className: 'note warn html-stopped', role: 'alert' }, 'The keyboard moved into this page without a click or the Tab key, so the inbox stopped it. What you typed is still here. To use the page, show it again and press Tab.',
+      onApprove && h('span', null, ' The focus is back on Approve, so check it before you send.'),
       h('button', { type: 'button', className: 'btn', onClick: () => { showAgain(); place.current.focus({ preventScroll: true }); } }, 'Show the page again')),
     away && !halted && h('div', { className: 'note html-away', style: height ? { height: `calc(${height}px + 2px)` } : undefined }, 'The card\'s page is away while you type here, and comes back when you leave this field.'),
     fontStyle !== null && !halted && !away && h('iframe', { ref, onLoad: (e) => { ready.current = true; e.target.contentWindow.postMessage({ yourAttention: 'fill', values: form.current }, '*'); }, className: 'html-card', style: height ? { height: `calc(${height}px + 2px)` } : undefined, sandbox: 'allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox', srcDoc: FRAME_POLICY + FRAME_LINKS + selectionScript(nonce, settleMs()) + FRAME_BRIDGE + fontStyle + card.html + frameTheme(), title: card.title }))),

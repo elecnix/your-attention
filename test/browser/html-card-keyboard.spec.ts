@@ -1,5 +1,6 @@
 // A person answers an HTML card with the keyboard alone.
 import { expect, test, type Page } from '@playwright/test';
+import { sending } from '../unit/typing-fixture.ts';
 import { consoleLines, ignored, pastLoadWindow } from './frame-gesture.ts';
 import { htmlCardFrame, startInbox, type TestInbox } from './inbox.ts';
 
@@ -12,7 +13,7 @@ test.use({
 
 let inbox: TestInbox;
 test.beforeEach(async () => {
-  inbox = await startInbox();
+  inbox = await startInbox({ typing: sending(async () => {}) });
   await inbox.server.inbox.setSettings({ allowHtml: true });
 });
 test.afterEach(async () => { await inbox.close(); });
@@ -23,9 +24,9 @@ const CARD = `<button id=blue onclick="yourAttention.answer({colour:'blue'},'')"
 const answerOf = async (id: string) => (await inbox.detail(id)).answer?.values;
 
 /** Post the card, open the page and touch nothing in it. */
-async function openUntouched(page: Page, html = CARD): Promise<string[]> {
+async function openUntouched(page: Page, html = CARD, approvals?: { pane: string; text: string }[]): Promise<string[]> {
   const lines = consoleLines(page);
-  await inbox.agent.post({ id: 'keys', agent: 's-keys', title: 'Pick a colour', html, priority: 'now' });
+  await inbox.agent.post({ id: 'keys', agent: 's-keys', title: 'Pick a colour', html, priority: 'now', ...(approvals ? { approvals } : {}) });
   await inbox.agent.post({ id: 'next', agent: 's-other', title: 'Another card', text: 'Read me next.', priority: 'later' });
   await inbox.open(page);
   await htmlCardFrame(page);
@@ -148,3 +149,32 @@ test('the page says so when it takes the focus back from a card, and Tab then go
   await expect.poll(() => page.evaluate(() => document.activeElement?.className)).toBe('html-card');
   await expect(page.locator('.html-moved')).toHaveCount(0);
 });
+
+test('a key pressed after the page took the focus back leaves the card one Tab away', async ({ page }) => {
+  // The card moves the focus twice, a second apart, which is not often enough for the page to stop it.
+  const lines = await openUntouched(page, `${CARD}<input id=own><script>[6500, 7500].forEach(function (ms) { setTimeout(function () { document.getElementById('own').focus(); }, ms); });</script>`);
+  await expect.poll(() => lines.filter((l) => l === 'card focus own').length, { timeout: 15_000 }).toBe(2);
+  await page.waitForTimeout(300);
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(300);
+  await pressUntil(page, lines, 'Tab', 'card focus blue');
+  await page.keyboard.press('Enter');
+  await expect.poll(() => answerOf('keys'), { timeout: 10_000 }).toEqual({ colour: 'blue' });
+  await expect(page.locator('.html-stopped')).toHaveCount(0);
+});
+
+for (const [place, name, says] of [['Approve', 'Approve', true], ['the comment box', 'Comment', false]] as const) {
+  test(`the stop message ${says ? 'says' : 'does not say'} that the focus is on Approve when it returns to ${place}`, async ({ page }) => {
+    await openUntouched(page, MOVES, [{ pane: 'w6P:p2', text: 'Yes, push the tag.' }]);
+    const target = says ? page.getByRole('button', { name, exact: true }) : page.getByRole('textbox', { name, exact: true });
+    await target.focus();
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Tab');
+    await moveFocus(page);
+    // An alert, so a screen reader says it although the focus is elsewhere.
+    const message = page.getByRole('alert').filter({ hasText: 'What you typed is still here' });
+    await expect(message).toBeVisible();
+    await expect(message.getByText('The focus is back on Approve, so check it before you send.')).toHaveCount(says ? 1 : 0);
+    await expect(target).toBeFocused();
+  });
+}

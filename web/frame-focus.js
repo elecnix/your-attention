@@ -20,7 +20,8 @@ const SENSITIVE = 'input[type=password], input[autocomplete=one-time-code], .cod
 /** What gets the focus back when the page stops a card: a field that the person types in, or the Approve toggle. The person
  * may be about to press Enter or Space for a button in the card. Any other button or link of the page, such as Send answer,
  * would act on that key, and so would a check box, a radio button or an input that submits its form. */
-const takesFocusBack = (el) => el.matches('.approval-toggle')
+const isApprove = (el) => !!el?.matches('.approval-toggle');
+const takesFocusBack = (el) => isApprove(el)
   || (inField(el) && !el.matches('input[type=checkbox], input[type=radio]') && !(el.tagName === 'INPUT' && el.form));
 const isSensitive = (el) => !!el?.matches?.(SENSITIVE);
 const keepsKeys = (el) => !!el && el !== document.body && !/^(IFRAME|FRAME|EMBED|OBJECT)$/.test(el.tagName) && (inField(el) || el.matches(':focus-visible'));
@@ -39,11 +40,14 @@ const AGAIN_MS = 1000;
  * lasts `activationMs`. `drawn` says whether the frame has what it needs to be on the page. `placeRef` is the group around
  * the frame, which gets the focus when the page stops the card and the element that had it must not. `onReturn` runs when
  * a click meant for the card only gave the focus back to the page. `onMoved` runs with true when the page takes the focus
- * back from a card that stays, and with false when the focus may be in the card. The result says whether the page stopped this version of the
- * card, or put it away while a sensitive field has the focus. Each card needs its own instance, which its `key` gives.
+ * back from a card that stays, and with false when the focus may be in the card. The result says whether the page stopped
+ * this version of the card, whether the focus then went back to an Approve toggle, and whether the page put the card away
+ * while a sensitive field has the focus. Each card needs its own instance, which its `key` gives.
  */
 export function useFrameFocus({ frameRef, card, drawn, lastGesture, activationMs, placeRef, onReturn, onMoved }) {
   const [stopped, setStopped] = React.useState(null);
+  // Whether the focus went back to an Approve toggle, where the person's next key may turn an approval on.
+  const [onApprove, setOnApprove] = React.useState(false);
   const [away, setAway] = React.useState(() => isSensitive(document.activeElement));
   // The page's element that last had the focus, and whether the person's keys belong to it until the focus moves on.
   const field = React.useRef(keepsKeys(document.activeElement) ? document.activeElement : null);
@@ -67,7 +71,8 @@ export function useFrameFocus({ frameRef, card, drawn, lastGesture, activationMs
     const guard = () => {
       const now = performance.now();
       const left = watch.current.lastGesture() + activationMs - now;
-      if (frameRef.current) frameRef.current.inert = left > 0 && (kept.current || now < keyUntil);
+      // Tab may still be on its way into the frame, and the focus that leaves a page element for it runs this too.
+      if (frameRef.current) frameRef.current.inert = left > 0 && now - tabAt >= TAB_MS && (kept.current || now < keyUntil);
       if (ends !== null) { clearTimeout(ends); timers.delete(ends); ends = null; }
       if (left > 0) ends = later(() => { ends = null; guard(); }, left);
     };
@@ -77,11 +82,14 @@ export function useFrameFocus({ frameRef, card, drawn, lastGesture, activationMs
       backs = [];
       takes.set(card.id, { at: performance.now(), held: false });
       restore.current = kept.current;
+      setOnApprove(kept.current && isApprove(field.current));
       setStopped(watch.current.version);
     };
     const inFrame = () => !!frameRef.current && document.activeElement === frameRef.current;
-    // The page's own move of the focus to the group around the frame, which is not a place that the person chose.
-    let placing = false;
+    // Whether the focus is on the group around the frame because the page moved it there. The person did not choose that
+    // place, so their keys don't belong to it.
+    let placed = false;
+    const keeps = (el) => !(placed && el === placeRef.current) && keepsKeys(el);
     // The card took a focus that no field had. The page takes it back, so a later click in the card is seen to arrive. The
     // group around the frame gets it, so the next Tab goes into the card.
     // One that takes it again and again would keep the page busy with that, so the page stops it.
@@ -90,7 +98,7 @@ export function useFrameFocus({ frameRef, card, drawn, lastGesture, activationMs
       backs = [...backs.filter((t) => now - t < AGAIN_MS), now];
       if (backs.length >= AGAIN) { stop(); return; }
       takes.set(card.id, { at: focusTaken(card.id).at, held: true });
-      later(() => { if (inFrame()) { frameRef.current.blur(); placing = true; placeRef.current?.focus({ preventScroll: true }); placing = false; watch.current.onMoved(true); } }, 0);
+      later(() => { if (inFrame()) { frameRef.current.blur(); placed = true; placeRef.current?.focus({ preventScroll: true }); watch.current.onMoved(true); } }, 0);
     };
     // The focus is back. A page that is active now may have become so by a key in the card, and one that is not had none.
     const release = () => {
@@ -135,9 +143,9 @@ export function useFrameFocus({ frameRef, card, drawn, lastGesture, activationMs
       return e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
     };
     const on = {
-      focusin: (e) => { if (e.target === frameRef.current) return; inside = false; tabAt = -Infinity; field.current = e.target; kept.current = !placing && keepsKeys(e.target); setAway(isSensitive(e.target)); guard(); },
+      focusin: (e) => { if (e.target === frameRef.current) return; inside = false; tabAt = -Infinity; field.current = e.target; if (e.target !== placeRef.current) placed = false; kept.current = keeps(e.target); setAway(isSensitive(e.target)); guard(); },
       // The focus moves on, or goes to nothing, which sends no focusin.
-      focusout: () => { later(() => { if (!document.hasFocus()) return; kept.current = keepsKeys(document.activeElement); if (!isSensitive(document.activeElement)) setAway(false); guard(); }, 0); },
+      focusout: () => { later(() => { if (!document.hasFocus()) return; kept.current = keeps(document.activeElement); if (!isSensitive(document.activeElement)) setAway(false); guard(); }, 0); },
       // A window that gets the focus back may still have it in the frame, and nothing arrived there then.
       focus: (e) => { if (e.target !== window || inFrame()) return; inside = false; release(); },
       blur: (e) => { if (e.target === window) arrived(); },
@@ -175,5 +183,5 @@ export function useFrameFocus({ frameRef, card, drawn, lastGesture, activationMs
     if (!halted || !restore.current || !field.current?.isConnected) return;
     (takesFocusBack(field.current) ? field.current : placeRef.current)?.focus({ preventScroll: true });
   }, [halted]);
-  return { halted, away, showAgain: () => setStopped(null) };
+  return { halted, onApprove, away, showAgain: () => setStopped(null) };
 }
