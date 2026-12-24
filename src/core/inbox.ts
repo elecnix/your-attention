@@ -568,6 +568,10 @@ export const SENT_IMAGE_NOTICE = 'The image this card carries is content the per
 const PATCH_FIELDS = new Set(['title', 'text', 'body', 'html', 'recommendation']);
 
 /** What `card_patch` and a repost under the same id answer 409 with for a card that has an answer. The tool description and SPEC.md quote it. */
+/** The refusal of a revision that names another session than the card's. Both names, so a caller that sent the wrong id
+ * sees which card it hit rather than its own name alone. */
+export const SESSION_REFUSAL = (id: string, holder: string, named: string): string => `card ${id} belongs to session ${holder}, and this call names ${named}`;
+
 export const ANSWERED_PATCH_REFUSAL = (id: string): string => `Card ${id} already has the person's answer, so the person will not see a change to it. Post a new card with follows: "${id}" to ask the person again.`;
 const DELIVERIES = new Set<Delivery>(['default', 'steer', 'followUp', 'force']);
 
@@ -1261,6 +1265,9 @@ export class Inbox {
     if (before?.reassignedFrom?.length && caller.role !== 'owner' && agent !== before.agent) {
       throw new InboxError(409, `card ${id} belongs to ${before.agent} now: it changed hands, and a session that no longer holds it cannot revise it. Post a new card, with follows: "${id}", if its question needs you again`);
     }
+    // A revision names the session it revises for. The credential is the boundary, and every session on one machine
+    // shares it, so this only stops a call that sent the id of another session's card.
+    if (before && caller.role !== 'owner' && caller.token !== '' && agent !== before.agent) throw new InboxError(409, SESSION_REFUSAL(id, before.agent, agent));
     // A card that carries an answer or a draft already names an option by its label. An id derived now would leave
     // that pick pointing at no option, so the card keeps its options as they are.
     const picked = !!this.store.get<Answer>('answers', id) || !!before?.closed?.draft;
@@ -2412,20 +2419,37 @@ export class Inbox {
   }
 
   /** Edit a card the way a coding agent edits a file: each edit replaces text that occurs exactly once. */
-  patchCard(caller: Caller, id: string, edits: { old: string; new: string }[], field?: string, checked?: CheckedDiagrams, pullRequests?: PullRequest | PullRequest[] | null): Card {
-    const { input } = this.patched(caller, id, edits, field, pullRequests);
-    return this.postCard(caller, input, undefined, checked, undefined, { revise: true });
+  patchCard(caller: Caller, id: string, edits: { old: string; new: string }[], field?: string, checked?: CheckedDiagrams, pullRequests?: PullRequest | PullRequest[] | null, agent?: string): Card {
+    const { card, input } = this.patched(caller, id, edits, field, pullRequests, agent);
+    // postCard keeps the widgets and responses the card recorded, since a patch edits the body they already filled, and it does so
+    // before the card.created hook call that reads them.
+    const next = this.postCard(caller, input, undefined, checked, undefined, { revise: true });
+    this.restampApprovals(id, card.version, next.version);
+    return next;
+  }
+
+  /** After a patch of the pull requests alone, which the inbox takes after an answer, carry each approval result that
+   * describes the version before the patch to the new one. Such a patch changes no approval, so what was typed stays
+   * typed, and a send on its way keeps its claim. Without this a later answer would find a result of an older version
+   * and type the sentence a second time. A revision that posts the card again asks again, so it never comes here. */
+  private restampApprovals(id: string, from: number, to: number): void {
+    const answer = this.store.get<Answer>('answers', id);
+    if (!answer?.approvalResults || from === to) return;
+    const results = answer.approvalResults.map((r) => r && !('error' in r) && r.version === from ? { ...r, version: to } : r);
+    this.store.put<Answer>('answers', id, { ...answer, approvalResults: results });
   }
 
   /** patchCard, with the diagrams of the patched card checked first. */
-  async patchCardChecked(caller: Caller, id: string, edits: { old: string; new: string }[], field?: string, pullRequests?: PullRequest | PullRequest[] | null): Promise<Card> {
-    const checked = await this.checkCard(this.patched(caller, id, edits, field, pullRequests).input);
-    return this.patchCard(caller, id, edits, field, checked, pullRequests);
+  async patchCardChecked(caller: Caller, id: string, edits: { old: string; new: string }[], field?: string, pullRequests?: PullRequest | PullRequest[] | null, agent?: string): Promise<Card> {
+    const checked = await this.checkCard(this.patched(caller, id, edits, field, pullRequests, agent).input);
+    return this.patchCard(caller, id, edits, field, checked, pullRequests, agent);
   }
 
-  /** The card a patch would post, and the card it edits. */
-  private patched(caller: Caller, id: string, edits: { old: string; new: string }[], field?: string, pullRequests?: PullRequest | PullRequest[] | null): { card: Card; input: NewCard } {
+  /** The card a patch would post, and the card it edits. `agent` is the session the patch names, which a client before
+   * this rule leaves out. */
+  private patched(caller: Caller, id: string, edits: { old: string; new: string }[], field?: string, pullRequests?: PullRequest | PullRequest[] | null, agent?: string): { card: Card; input: NewCard } {
     const card = this.owned(caller, id);
+    if (agent !== undefined && caller.role !== 'owner' && agent !== card.agent) throw new InboxError(409, SESSION_REFUSAL(id, card.agent, agent));
     // pullRequests is its own argument, separate from the text edits: absent keeps the card's, null or an empty array
     // clears it, and one object or a non-empty array replaces it.
     const hasField = pullRequests !== undefined;

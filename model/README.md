@@ -41,7 +41,7 @@ The wrapper stops the checker's whole process tree past `EVERYSTATE_MEMORY`, 4 G
 | `Budget.tla` | the storage budget, the file budget and the day's downloads | `WriteBudgetNotExceeded`, `RefusedWriteLeavesNothing`, `RefusedReadSpendsNothing` |
 | `Otp.tla` | the one-time code, from enrollment to a code in an agent's hand, in both deployments | `NoCodeWithoutApproval`, `OneCodePerApproval`, `NoCodeToUnauthorizedAgent`, `NoCodeAfterEnd`, `ApprovalBindsTheKey`, `HostedHoldsNoPlaintext` |
 | `Approve.tla` | a privileged action, its password and its pane | `ApprovalFromPerson`, `OneCommandOnOneMachine`, `RunsTheVersionRead`, `PasswordStaysWithTheBroker`, `NoAgentReachesThePane` |
-| `Claim.tla` | one approval sentence on its way to a pane, the carrier's journal and the record of what became of it | `SentWasTyped`, `OneSendPerSentence`, `UntypedWasNot`, `NoStuckClaim` |
+| `Claim.tla` | one approval sentence on its way to a pane, the carrier's journal and the record of what became of it | `SentWasTyped`, `OneSendPerSentence`, `UntypedWasNot`, `NoStuckClaim`, `NoTypeAgainAfterPatch` |
 | `Deliver.tla` | one signed approval sent to a carrier on another machine, the carrier's journal, and the agent's answer, which waits for the outcome |
 | `HandOver.tla` | a card that changes hands, by a retirement the watcher plans or by the person handing it over in any state | `AnswerGoesWhereItWasSent`, `HolderIsWhatTheMovesSay`, `MoveReadOnlyByItsHolder`, `NoSilentLoss`, `ChainFromHolder`, `NoAnswerLeftBehind` |
 | `Triage.tla` | the `card.created` hook checking a revision of a card the person already had, and what the person does to it meanwhile: answer it, or dismiss it | `AnsweredStaysWithThePerson`, `AnswerHearsTheFinding`, `DismissalStaysSilent` |
@@ -157,10 +157,11 @@ The reading column uses three answers. **Holds in the code** means the shipped c
 | `RunsTheVersionRead` |Approve| **Holds**, 75 states | On `53c7b33` with `refuseStale` added, it **holds in the code**. `refuseStale` refuses an answer whose version the card has left, before the broker opens anything and again before the run. `ApproveNoVersion-RunsTheVersionRead` breaks in 28 states without it. In that trace the agent revises only the words around the command, and the run takes the password sealed for the older words. `53c7b33` itself behaves that way. |
 | `PasswordStaysWithTheBroker` |Approve| **Holds**, 75 states | **Holds in the code.** The page seals to the key `GET /v1/privileged/key` answers, and `openPrivileged` deletes the field from `values` before it runs anything. `ApproveAgentKey-PasswordStaysWithTheBroker` breaks in 2 states when the page seals to the key on the card. |
 | `NoAgentReachesThePane` |Approve| **Holds**, 75 states | **Holds in the code.** `sendApprovals` returns early unless the answer came from an owner. |
-| `SentWasTyped` |Claim| **Holds**, 2,128 states | At `940471d`: **Holds in the code.** Each claim has a random id, and `approvals.decide` writes an outcome only where that id still is. The sweep drops only the line of a settled claim, so a send still writing onto its claim keeps its line. `ClaimBlind-SentWasTyped` breaks when a send writes onto whichever claim it finds, as #589 reports. |
-| `OneSendPerSentence` |Claim| **Holds**, 2,128 states | At `940471d`: **Holds in the code.** An answer starts no send while the record says the sentence is typed or on its way. `ClaimBlind-OneSendPerSentence` breaks after an earlier send marks the later claim refused. |
-| `UntypedWasNot` |Claim| **Holds**, 2,128 states | At `940471d`: **Holds in the code.** The carrier writes `started` in its journal before it types, and `approvals.recover` reads it after a restart, so a claim it calls never typed reached no pane. The sweep that runs after recovery drops a line only once no answer holds that id as `sendingAt`, and an id it still holds keeps its line, so every line a restart asks about is still there. `ClaimNoJournal-UntypedWasNot` breaks when the restart does not ask the journal, and `ClaimPruneUnsettled-UntypedWasNot` breaks in 126 states when the sweep drops a line the record still says is on its way, as an age rule alone does. |
-| `NoStuckClaim` |Claim| **Holds**, 2,128 states | At `940471d`: **Holds in the code.** `recoverActs` settles each unfinished claim before the server reads a request, and `serve` runs the carrier's sweep after it. |
+| `SentWasTyped` |Claim| **Holds**, 15,844 states | At `940471d`: **Holds in the code.** Each claim has a random id, and `approvals.decide` writes an outcome only where that id still is. The sweep drops only the line of a settled claim, so a send still writing onto its claim keeps its line. `ClaimBlind-SentWasTyped` breaks when a send writes onto whichever claim it finds, as #589 reports. |
+| `OneSendPerSentence` |Claim| **Holds**, 15,844 states | At `940471d`: **Holds in the code.** An answer starts no send while the record says the sentence is typed or on its way. `ClaimBlind-OneSendPerSentence` breaks after an earlier send marks the later claim refused. |
+| `UntypedWasNot` |Claim| **Holds**, 15,844 states | At `940471d`: **Holds in the code.** The carrier writes `started` in its journal before it types, and `approvals.recover` reads it after a restart, so a claim it calls never typed reached no pane. The sweep that runs after recovery drops a line only once no answer holds that id as `sendingAt`, and an id it still holds keeps its line, so every line a restart asks about is still there. `ClaimNoJournal-UntypedWasNot` breaks when the restart does not ask the journal, and `ClaimPruneUnsettled-UntypedWasNot` breaks in 126 states when the sweep drops a line the record still says is on its way, as an age rule alone does. |
+| `NoTypeAgainAfterPatch` |Claim| **Holds**, 15,844 states | At `ca9c5fb` with `restampApprovals` added: **Holds in the code.** A patch of the pull requests alone moves the card's version and leaves its approvals as they were, so `patchCard` carries each sent or sending result to the new version, and the next answer finds the sentence typed. A revision that posts the card again still asks again, which `approvals.test.ts` checks. `ClaimNoRestamp-NoTypeAgainAfterPatch` breaks in 544 states: the answer after the patch types the same sentence a second time. |
+| `NoStuckClaim` |Claim| **Holds**, 15,844 states | At `940471d`: **Holds in the code.** `recoverActs` settles each unfinished claim before the server reads a request, and `serve` runs the carrier's sweep after it. |
 | `HeldUntilOutcome` | Deliver | **Holds**, 36 states | At `9a77026`: **Holds in the code.** `flush` and `deliverAnswers` skip an answer while `awaitsMachine` finds a pending approval, so the agent and the answer webhook read one answer with its final line. `DeliverNoHold-HeldUntilOutcome` breaks in 7 states when the agent reads the answer at once. |
 | `NeverReopened` | Deliver | **Holds**, 36 states | At `9a77026`: **Holds in the code.** `Deliveries.report` ignores a report for a record the sweep dropped, so an answer the agent has read keeps its outcome. `DeliverNoHold-NeverReopened` breaks in 21 states. |
 | `SentWasTyped` | Deliver | **Holds**, 36 states | At `9a77026`: **Holds in the code.** Only a carrier's `type-sent` report writes `sent`, and a carrier writes it after the pane took the sentence. |
@@ -474,7 +475,7 @@ Two more claims are asserted in the code and by the unit tests rather than in th
 
 `Approve.tla` holds at 75 states. Only an owner's answer started a run, the command and the machine that ran were the card's, each run answered the version that the person had read, the password went to the broker alone, and no agent path typed into a pane. Each of the five breaks when its own guard goes: `ApproveAgent-` skips the role check, `ApproveNoCheck-` drops the two comparisons, `ApproveNoVersion-` drops the version check, `ApproveAgentKey-` seals to the card's key, `ApproveKeepPassword-` makes the record keep the password, and `ApproveAgentTypes-` types an agent's sentence into a pane.
 
-`Claim.tla` holds at 2,128 states, with the inbox stopping and starting at any point and the carrier's sweep dropping the lines of claims the inbox has settled. A record that says sent named a sentence that reached the pane, and no sentence was on its way twice. Both break when a send writes onto whichever claim it finds. A claim a restart called never typed had reached no pane, and no claim stayed on its way in a running inbox. The first of those two breaks when the restart does not ask the journal. The sweep keeps the line of a claim the record still says is on its way. Removing that guard breaks `UntypedWasNot` in 126 states, where a line the restart still needs has gone.
+`Claim.tla` holds at 15,844 states, with revisions that ask the same sentence again and patches of the pull requests alone, with the inbox stopping and starting at any point and the carrier's sweep dropping the lines of claims the inbox has settled. A record that says sent named a sentence that reached the pane, and no sentence was on its way twice. Both break when a send writes onto whichever claim it finds. A claim a restart called never typed had reached no pane, and no claim stayed on its way in a running inbox. The first of those two breaks when the restart does not ask the journal. The sweep keeps the line of a claim the record still says is on its way. Removing that guard breaks `UntypedWasNot` in 539 states, where a line the restart still needs has gone. A patch of the pull requests alone types nothing again, and it breaks when the patch leaves the record at its old version.
 
 ## Configurations
 
@@ -507,14 +508,16 @@ Each row is one file, named without `.cfg`, as `run-all.sh` prints it.
 | `Budget-RefusedReadSpendsNothing` | **Breaks**, 5 states |
 | `BudgetReserve-WriteBudgetNotExceeded` | **Holds**, 30 states |
 | `Budget-WriteBudgetNotExceeded` | **Breaks**, 6 states |
-| `Claim-NoStuckClaim` | **Holds**, 2,128 states |
-| `Claim-OneSendPerSentence` | **Holds**, 2,128 states |
-| `ClaimBlind-OneSendPerSentence` | **Breaks**, 56 states |
-| `ClaimBlind-SentWasTyped` | **Breaks**, 88 states |
-| `ClaimNoJournal-UntypedWasNot` | **Breaks**, 65 states |
-| `ClaimPruneUnsettled-UntypedWasNot` | **Breaks**, 126 states |
-| `Claim-SentWasTyped` | **Holds**, 2,128 states |
-| `Claim-UntypedWasNot` | **Holds**, 2,128 states |
+| `Claim-NoStuckClaim` | **Holds**, 15,844 states |
+| `Claim-NoTypeAgainAfterPatch` | **Holds**, 15,844 states |
+| `Claim-OneSendPerSentence` | **Holds**, 15,844 states |
+| `ClaimBlind-OneSendPerSentence` | **Breaks**, 273 states |
+| `ClaimBlind-SentWasTyped` | **Breaks**, 470 states |
+| `ClaimNoJournal-UntypedWasNot` | **Breaks**, 284 states |
+| `ClaimNoRestamp-NoTypeAgainAfterPatch` | **Breaks**, 544 states |
+| `ClaimPruneUnsettled-UntypedWasNot` | **Breaks**, 539 states |
+| `Claim-SentWasTyped` | **Holds**, 15,844 states |
+| `Claim-UntypedWasNot` | **Holds**, 15,844 states |
 | `FreeBypass-FreeEndsActs` | **Breaks**, 9 states |
 | `FreeBypass-FreeEndsReading` | **Breaks**, 10 states |
 | `Free-FreeEndsActs` | **Holds**, 16 states |

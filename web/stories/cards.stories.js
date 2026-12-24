@@ -12,6 +12,9 @@ const { React } = window.__OpenUI;
 
 const view = (c) => h(CardView, { draftKey: `story:${c.id}`, card: c, onAction: () => {} });
 
+// A view that keeps no draft draws the card all the same.
+export const WithoutDraft = { render: () => mount(h(CardView, { card: card({ options: [{ id: 'o1', label: 'Ship it' }] }), onAction: () => {} })) };
+
 export const Choice = { render: () => mount(view(card({ options: [{ id: 'o1', label: 'SQLite', description: 'One file, FTS5 search' }, { id: 'o2', label: 'Postgres', description: 'A server to run' }] }))) };
 
 export const MultipleChoice = { render: () => mount(view(card({ title: 'Which checks run on every push?', multiple: true, options: [{ id: 'a', label: 'Unit tests' }, { id: 'b', label: 'Integration tests' }, { id: 'c', label: 'Browser tests' }] }))) };

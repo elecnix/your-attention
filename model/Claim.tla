@@ -21,10 +21,12 @@ EXTENDS Naturals
 CONSTANTS ChecksClaim,  \* TRUE: a send writes only onto the claim it made
           ReadsJournal, \* TRUE: a restart settles a claim from the carrier's journal
           Prunes,       \* TRUE: the journal drops the lines of the claims the inbox has settled
-          KeepsUnsettled \* TRUE: the sweep keeps the line of a claim the record still says is on its way
+          KeepsUnsettled, \* TRUE: the sweep keeps the line of a claim the record still says is on its way
+          Restamps      \* TRUE: a patch of the pull requests alone carries a sent or sending record to the new version
 
 Sentences == 1..2
 Ids == 1..3
+MaxVersion == 3
 
 VARIABLES
   sentence,  \* the sentence the card asks now
@@ -34,9 +36,15 @@ VARIABLES
   flights,   \* the sends still running, each [id, of]
   journal,   \* the carrier's entry for each send: "none", "started" or "sent"
   typed,     \* the sends whose text reached the pane, each [id, of]
-  up         \* the process runs
+  up,        \* the process runs
+  ver,       \* the card's version
+  recVer,    \* the version the record describes
+  ask,       \* how many times the agent asked: a revision asks again, a patch of the pull requests alone does not
+  recAsk,    \* the ask whose answer made the record
+  resent     \* an answer started a send while the record said this ask's sentence was typed
 
-vars == <<sentence, kind, of, id, flights, journal, typed, up>>
+extra == <<ver, recVer, ask, recAsk, resent>>
+vars == <<sentence, kind, of, id, flights, journal, typed, up, ver, recVer, ask, recAsk, resent>>
 
 Init == /\ sentence = 1
         /\ kind = "none"
@@ -46,23 +54,44 @@ Init == /\ sentence = 1
         /\ journal = [i \in Ids |-> "none"]
         /\ typed = {}
         /\ up = TRUE
+        /\ ver = 1
+        /\ recVer = 0
+        /\ ask = 1
+        /\ recAsk = 0
+        /\ resent = FALSE
 
+\* The agent revises the card. It may ask the same sentence again, which asks the person again, so
+\* each version types its sentence once.
 Revise == /\ up
-          /\ sentence + 1 \in Sentences
-          /\ sentence' = sentence + 1
-          /\ UNCHANGED <<kind, of, id, flights, journal, typed, up>>
+          /\ ver + 1 <= MaxVersion
+          /\ sentence' \in {sentence, sentence + 1} \cap Sentences
+          /\ ver' = ver + 1
+          /\ ask' = ask + 1
+          /\ UNCHANGED <<kind, of, id, flights, journal, typed, up, recVer, recAsk, resent>>
 
-\* The person approves the sentence the card asks. The record stays when it says this sentence is
-\* typed or on its way, and otherwise a new claim starts a send. Each send has the next id, and one
-\* send per answer that finds no such record is enough for the claims below.
+\* The agent patches the pull requests alone, which the inbox takes after an answer. The version
+\* moves, and the approvals stay as they were.
+Patch == /\ up
+         /\ ver + 1 <= MaxVersion
+         /\ ver' = ver + 1
+         /\ recVer' = IF Restamps /\ kind \in {"sending", "sent"} THEN ver + 1 ELSE recVer
+         /\ UNCHANGED <<sentence, kind, of, id, flights, journal, typed, up, ask, recAsk, resent>>
+
+\* The person approves the sentence the card asks. A claim on its way stays while the card asks its
+\* sentence (`carried`), and a sent record stays while it describes the card's version. Otherwise a
+\* new claim starts a send. Each send has the next id, and one send per answer that finds no such
+\* record is enough for the claims below.
 Answer == /\ up
-          /\ ~(of = sentence /\ kind \in {"sending", "sent"})
+          /\ ~(of = sentence /\ (kind = "sending" \/ (kind = "sent" /\ recVer = ver)))
           /\ id + 1 \in Ids
           /\ kind' = "sending"
           /\ of' = sentence
           /\ id' = id + 1
           /\ flights' = flights \cup {[id |-> id + 1, of |-> sentence]}
-          /\ UNCHANGED <<sentence, journal, typed, up>>
+          /\ recVer' = ver
+          /\ recAsk' = ask
+          /\ resent' = (resent \/ (kind = "sent" /\ of = sentence /\ recAsk = ask))
+          /\ UNCHANGED <<sentence, journal, typed, up, ver, ask>>
 
 Record(f, outcome) == kind' = (IF kind = "sending" /\ (ChecksClaim => id = f.id) THEN outcome ELSE kind)
 
@@ -72,6 +101,7 @@ Start(f) == /\ up
             /\ journal[f.id] = "none"
             /\ journal' = [journal EXCEPT ![f.id] = "started"]
             /\ UNCHANGED <<sentence, kind, of, id, flights, typed, up>>
+           /\ UNCHANGED extra
 
 Type(f) == /\ up
            /\ f \in flights
@@ -79,6 +109,7 @@ Type(f) == /\ up
            /\ f \notin typed
            /\ typed' = typed \cup {f}
            /\ UNCHANGED <<sentence, kind, of, id, flights, journal, up>>
+           /\ UNCHANGED extra
 
 \* A send that typed writes `sent` and records it.
 Sent(f) == /\ up
@@ -88,6 +119,7 @@ Sent(f) == /\ up
            /\ flights' = flights \ {f}
            /\ Record(f, "sent")
            /\ UNCHANGED <<sentence, of, id, typed, up>>
+           /\ UNCHANGED extra
 
 \* A check refuses before `started`, so nothing was typed.
 Refused(f) == /\ up
@@ -96,11 +128,13 @@ Refused(f) == /\ up
               /\ flights' = flights \ {f}
               /\ Record(f, "failed")
               /\ UNCHANGED <<sentence, of, id, journal, typed, up>>
+           /\ UNCHANGED extra
 
 Stop == /\ up
         /\ up' = FALSE
         /\ flights' = {}
         /\ UNCHANGED <<sentence, kind, of, id, journal, typed>>
+           /\ UNCHANGED extra
 
 Restart == /\ ~up
            /\ up' = TRUE
@@ -109,6 +143,7 @@ Restart == /\ ~up
                        ELSE IF ReadsJournal /\ journal[id] = "started" THEN "uncertain"
                        ELSE "untyped")
            /\ UNCHANGED <<sentence, of, id, flights, journal, typed>>
+           /\ UNCHANGED extra
 
 \* The carrier's sweep, which the code runs at start after it settles what the last one left. A line
 \* goes once the record no longer says that id is on its way. The code's age threshold removes fewer
@@ -120,8 +155,9 @@ Prune(i) == /\ Prunes
            /\ ~(KeepsUnsettled /\ kind = "sending" /\ id = i)
            /\ journal' = [journal EXCEPT ![i] = "none"]
            /\ UNCHANGED <<sentence, kind, of, id, flights, typed, up>>
+           /\ UNCHANGED extra
 
-Next == \/ Revise \/ Answer \/ Stop \/ Restart
+Next == \/ Revise \/ Patch \/ Answer \/ Stop \/ Restart
         \/ \E f \in flights : Start(f) \/ Type(f) \/ Sent(f) \/ Refused(f)
         \/ \E i \in Ids : Prune(i)
 Spec == Init /\ [][Next]_vars
@@ -136,6 +172,10 @@ OneSendPerSentence == \A f, g \in flights : f.of = g.of => f = g
 
 \* A record that tells the person nothing was typed is right about its own send.
 UntypedWasNot == kind = "untyped" => ~\E f \in typed : f.id = id
+
+\* A patch of the pull requests alone asks nothing again, so no answer after it types a sentence the
+\* same ask already typed.
+NoTypeAgainAfterPatch == ~resent
 
 \* A running inbox leaves no claim that no send can end.
 NoStuckClaim == (up /\ kind = "sending") => \E f \in flights : f.id = id

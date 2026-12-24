@@ -54,7 +54,9 @@ test('a stored broken body that the agent fixes draws as a card again', async ({
   await card.getByPlaceholder('Anything to add?').fill('Typed before the fix.');
   await inbox.agent.post({ id: 'fixed-later', agent: 's-fixed', title: 'Fixed later', priority: 'now', body: 'root = Card([a, b])\na = TextContent("x")\nb = TextContent("The fixed body.")' });
   await expect(card).toContainText('The fixed body.');
-  await expect(card.locator('.note.warn')).toHaveCount(0);
+  // The fix is a revision of a card the person began to answer, so the revision notice shows, and the break goes.
+  await expect(card.locator('.note.warn', { hasText: 'did not draw' })).toHaveCount(0);
+  await expect(card.locator('.revised-note')).toBeVisible();
   // What the person typed stays in the comment box when the card draws again.
   await expect(card.getByPlaceholder('Anything to add?')).toHaveValue('Typed before the fix.');
 });
