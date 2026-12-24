@@ -1,7 +1,7 @@
 // What the specs of an HTML card's click guard share.
 import type { Locator, Page } from '@playwright/test';
 
-export const REFUSED = 'The page could not confirm that this came from your click in the card. Click again, or use Send answer below.';
+export const REFUSED = 'The page could not confirm that this came from you. Press the button in the card again, or use Send answer below.';
 
 /** The page's console lines, as they arrive. */
 export function consoleLines(page: Page): string[] {

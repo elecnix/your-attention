@@ -1,7 +1,6 @@
 // The Cloudflare build as it would run when deployed: `wrangler dev` runs the Worker,
 // the Durable Objects, R2 and KV locally in workerd, in hosted mode with invite codes.
 import assert from 'node:assert/strict';
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,39 +10,26 @@ import { Client } from '../../src/client.ts';
 import { newPinKey, pinKey } from '../../src/core/pin.ts';
 import { encodeKey } from '../../src/core/store-seal.ts';
 import type { AgentEvent } from '../../src/core/types.ts';
-import { ROOT, WRANGLER, bearer, env, freePort } from './wrangler-dev.ts';
+import { bearer, seedInvite, startHosted } from './wrangler-dev.ts';
 
 const persist = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-wrangler-'));
-let dev: ChildProcess;
+let dev: Awaited<ReturnType<typeof startHosted>> | undefined;
 let base = '';
 
 
-let devOut = '';
 
 /** The key a client makes for the inbox it creates. */
 const newKey = (): string => encodeKey(crypto.getRandomValues(new Uint8Array(32)));
 
 before(async () => {
   // An invite code with two uses, as the operator would add with `wrangler kv key put`.
-  // A .cmd file runs only through a shell on Windows.
-  const shell = process.platform === 'win32';
-  const seed = spawnSync(WRANGLER, ['kv', 'key', 'put', 'invite:test-code-0123456789ab', '2 2099-01-01T00:00:00Z', '--binding', 'INVITES', '--local', '--persist-to', persist], { cwd: ROOT, env, encoding: 'utf8', shell });
-  assert.equal(seed.status, 0, seed.stderr);
-  const port = await freePort();
-  dev = spawn(WRANGLER, ['dev', '--local', '--ip', '127.0.0.1', '--port', String(port), '--var', 'MODE:hosted', '--var', 'UPLOAD_LIMIT_BYTES:150000', '--var', 'INBOX_ID_SECRET:test-address-key', '--persist-to', persist, '--show-interactive-dev-session=false'], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'], shell });
-  dev.stdout?.on('data', (d) => { devOut += String(d); });
-  dev.stderr?.on('data', (d) => { devOut += String(d); });
-  base = `http://127.0.0.1:${port}`;
-  const end = Date.now() + 90_000;
-  for (;;) {
-    if (/Ready on/.test(devOut)) break;
-    if (Date.now() > end || dev.exitCode !== null) throw new Error(`wrangler dev did not start:\n${devOut}`);
-    await new Promise((r) => setTimeout(r, 300));
-  }
+  seedInvite(persist, 'test-code-0123456789ab', 2);
+  dev = await startHosted(persist, ['UPLOAD_LIMIT_BYTES:150000']);
+  base = dev.base;
 });
 
-after(() => {
-  dev?.kill();
+after(async () => {
+  await dev?.stop();
   fs.rmSync(persist, { recursive: true, force: true });
 });
 
@@ -78,8 +64,7 @@ describe('the hosted Cloudflare build', () => {
   });
 
   it('redeems a one-use code once when requests race for it', async () => {
-    const seed = spawnSync(WRANGLER, ['kv', 'key', 'put', 'invite:race-code-0123456789ab', '1 2099-01-01T00:00:00Z', '--binding', 'INVITES', '--local', '--persist-to', persist], { cwd: ROOT, env, encoding: 'utf8', shell: process.platform === 'win32' });
-    assert.equal(seed.status, 0, seed.stderr);
+    seedInvite(persist, 'race-code-0123456789ab', 1);
     // The running dev server reads KV from the same folder, so it sees the new code.
     const all = await Promise.all(Array.from({ length: 6 }, () => fetch(`${base}/new`, { method: 'POST', body: JSON.stringify({ invite: 'race-code-0123456789ab', key: newKey() }) })));
     assert.equal(all.filter((r) => r.status === 201).length, 1);
@@ -90,8 +75,7 @@ describe('the hosted Cloudflare build', () => {
     assert.match(landing, /always sends/);
     assert.match(landing, /href="https:\/\/github\.com\/elecnix\/your-attention#usage-counts"/);
     assert.doesNotMatch(landing, /id="usage"|Send usage counts/, 'the landing page has no usage switch');
-    const seed = spawnSync(WRANGLER, ['kv', 'key', 'put', 'invite:usage-code-0123456789ab', '1 2099-01-01T00:00:00Z', '--binding', 'INVITES', '--local', '--persist-to', persist], { cwd: ROOT, env, encoding: 'utf8', shell: process.platform === 'win32' });
-    assert.equal(seed.status, 0, seed.stderr);
+    seedInvite(persist, 'usage-code-0123456789ab', 1);
     const made = (await (await fetch(`${base}/new`, { method: 'POST', body: JSON.stringify({ invite: 'usage-code-0123456789ab', key: newKey(), usage: false }) })).json()) as { url: string; login: string };
     const token = decodeURIComponent(made.login.split('#token=')[1] ?? '');
     const telemetry = (method: string, body?: unknown) => fetch(`${made.url}v1/telemetry`, { method, headers: { authorization: `Bearer ${token}`, 'x-your-attention': '1' }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -158,9 +142,9 @@ describe('the hosted Cloudflare build', () => {
   it('refuses a stream route itself, and names a client that keeps asking once a minute', async () => {
     const path = '/v1/stream?agent=pi:retry-loop&instance=one';
     for (let i = 0; i < 3; i++) assert.equal((await fetch(`${inbox}${path}`, { headers: { authorization: `Bearer ${owner}` } })).status, 410);
-    await until(async () => (devOut.includes('"agent":"pi:retry-loop"') ? true : undefined));
-    assert.equal(devOut.split('"agent":"pi:retry-loop"').length - 1, 1, 'three retries within the minute are named once');
-    assert.match(devOut, /"event":"stream_refused"/);
+    await until(async () => (dev!.output().includes('"agent":"pi:retry-loop"') ? true : undefined));
+    assert.equal(dev!.output().split('"agent":"pi:retry-loop"').length - 1, 1, 'three retries within the minute are named once');
+    assert.match(dev!.output(), /"event":"stream_refused"/);
   });
 
   it('scopes the sign-in cookie to the inbox address', async () => {
@@ -247,8 +231,7 @@ describe('the hosted Cloudflare build', () => {
 
   // Last, because they use up the minute's requests.
   it('sets the PIN as it creates an inbox, and the link alone no longer opens it', async () => {
-    const seed = spawnSync(WRANGLER, ['kv', 'key', 'put', 'invite:pin-code-0123456789ab', '3 2099-01-01T00:00:00Z', '--binding', 'INVITES', '--local', '--persist-to', persist], { cwd: ROOT, env, encoding: 'utf8', shell: process.platform === 'win32' });
-    assert.equal(seed.status, 0, seed.stderr);
+    seedInvite(persist, 'pin-code-0123456789ab', 3);
     assert.match(await (await fetch(`${base}/`)).text(), /Never ask me for a PIN/);
     // The landing page derives the key with the page's own module, so the PIN never reaches the Worker.
     assert.match(await (await fetch(`${base}/pin-key.js`)).text(), /export async function newPinKey/);
@@ -318,8 +301,7 @@ describe('the hosted Cloudflare build', () => {
   });
 
   it('limits signed-in calls per inbox, and strangers cannot use up the owner\'s budget', async () => {
-    const seed = spawnSync(WRANGLER, ['kv', 'key', 'put', 'invite:second-code-0123456789', '1 2099-01-01T00:00:00Z', '--binding', 'INVITES', '--local', '--persist-to', persist], { cwd: ROOT, env, encoding: 'utf8', shell: process.platform === 'win32' });
-    assert.equal(seed.status, 0, seed.stderr);
+    seedInvite(persist, 'second-code-0123456789', 1);
     const made = (await (await fetch(`${base}/new`, { method: 'POST', body: JSON.stringify({ invite: 'second-code-0123456789', key: newKey() }) })).json()) as { url: string; login: string };
     const other = made.url.replace(/\/$/, '');
     const otherOwner = decodeURIComponent(made.login.split('#token=')[1] ?? '');
