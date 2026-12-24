@@ -2142,12 +2142,16 @@ export class Inbox {
   }
 
   /** Queue the answer for the webhook that carries its card's agent, and call it now. */
-  private queueAnswer(card: Card, answer: Answer): void {
+  private queueAnswer(card: Card, answer: Answer, moved = false): void {
     if (card.deliver !== 'stream') return;
     const sub = this.subscriptionFor(card);
     if (!sub) return;
     const now = this.now();
     const key = `${sub.id}:${card.id}`;
+    // A card that left this agent and came back may find its call still running, which then counts for this answer. A
+    // changed answer always gets its own call.
+    const running = this.store.get<OutboxItem>('outbox', key);
+    if (moved && running?.calling && running.nextAt > now && running.savedAt === answer.savedAt) return;
     this.store.put<OutboxItem>('outbox', key, { key, sub: sub.id, card: card.id, savedAt: answer.savedAt, attempts: 0, firstAt: now, nextAt: now });
     this.track(this.deliverAnswers());
   }
@@ -2191,6 +2195,12 @@ export class Inbox {
     await Promise.allSettled(calls);
   }
 
+  /** The webhook of a card's new holder gets the unread answer too. */
+  private queueMovedAnswer(card: Card): void {
+    const answer = this.store.get<Answer>('answers', card.id);
+    if (answer && !answer.readAt) this.queueAnswer(card, answer, true);
+  }
+
   /** Record how a webhook call went: a 2xx marks the answer read, and anything else waits for the next retry. */
   private called(item: OutboxItem, r: { ok: boolean; reason?: string }): void {
     const now = this.now();
@@ -2198,19 +2208,28 @@ export class Inbox {
     const sub = this.store.get<Subscription>('subscriptions', item.sub);
     // The webhook went, or a newer answer took this call's place while it ran and has its own schedule.
     if (!sub || !current || current.savedAt !== item.savedAt) return;
+    // The card may have changed hands while the call ran. The result then tells about the webhook alone: the answer is
+    // the new agent's to read, and nothing calls the old webhook again.
+    const card = this.store.get<Card>('cards', item.card);
+    const holds = !!card && card.agent === sub.agent && this.tokenCarries(card, sub.token);
     if (r.ok) {
       this.store.delete('outbox', item.key);
       const { lastError: _e, ...rest } = sub;
       this.store.put<Subscription>('subscriptions', sub.id, { ...rest, delivered: sub.delivered + 1 });
       const answer = this.store.get<Answer>('answers', item.card);
       // The webhook has the answer, as an agent that acknowledges it on its stream.
-      if (answer && answer.savedAt === item.savedAt && !answer.readAt) {
+      if (holds && answer && answer.savedAt === item.savedAt && !answer.readAt) {
         this.store.put<Answer>('answers', item.card, { ...answer, deliveredAt: answer.deliveredAt ?? now, readAt: now });
         this.emit({ type: 'change', card: item.card });
       }
       return;
     }
     const reason = r.reason ?? 'the webhook failed';
+    if (!holds) {
+      this.store.delete('outbox', item.key);
+      this.store.put<Subscription>('subscriptions', sub.id, { ...sub, lastError: { at: now, reason } });
+      return;
+    }
     if (now - item.firstAt >= RETRY_GIVE_UP_MS) {
       this.store.delete('outbox', item.key);
       this.store.put<Subscription>('subscriptions', sub.id, { ...sub, lastError: { at: now, reason: `${reason}; the inbox stopped trying after 24 hours` } });
@@ -3379,6 +3398,8 @@ export class Inbox {
     this.store.put('cards', id, next);
     this.emit({ type: 'change', card: id });
     this.flush(String(agent));
+    // A guidance card keeps its agent and has no answer webhook.
+    if (next.kind !== 'system' && (next.agent !== card.agent || next.token !== card.token)) this.queueMovedAnswer(next);
     return next;
   }
 
@@ -3529,6 +3550,8 @@ export class Inbox {
     // delivered, then read again there, and the earlier holder's receipt says nothing about this one.
     if (move.by === 'person' && move.to && this.store.get<Answer>('answers', card.id)) this.redirectAnswer(card.id);
     this.announceMove(next, move);
+    // A card left without an agent keeps the call it had.
+    if (move.to) this.queueMovedAnswer(next);
     return this.store.get<Card>('cards', card.id) ?? next;
   }
 
