@@ -925,14 +925,18 @@ export function App() {
     const body = await res.json().catch(() => ({}));
     return body.error || `the inbox answered ${res.status}`;  };
   // Send an answer. A request that gets no reply reads as one the inbox refused, so the card comes back with its draft.
-  const postAnswer = (id, body) => api(`${BASE}v1/cards/${id}/answer`, body).catch(() => new Response(JSON.stringify({ error: 'the inbox did not answer. Try again in a moment' }), { status: 503, headers: { 'content-type': 'application/json' } }));
+  const noReply = () => new Response(JSON.stringify({ error: 'the inbox did not answer. Try again in a moment' }), { status: 503, headers: { 'content-type': 'application/json' } });
+  const postAnswer = (id, body) => api(`${BASE}v1/cards/${id}/answer`, body).catch(noReply);
   const open = (id) => { go(id); setFresh((f) => ({ ...f, [id]: false })); };
   // Dismiss closes the card without telling the agent, and the inbox keeps what the person had on screen as a draft that
   // only the owner reads. The card leaves the queue for Sent, as an answer does.
   const dismiss = async (c, values, comment) => {
-    withdrawPrompt(c.id);
-    const res = await api(`${BASE}v1/cards/${c.id}/dismiss`, { values, comment });
-    if (!res.ok) return;
+    const waited = withdrawPrompt(c.id);
+    const res = await api(`${BASE}v1/cards/${c.id}/dismiss`, { values, comment }).catch(noReply);
+    if (!res.ok) {
+      if (waited) saysWhy(c.id, `the inbox did not dismiss the card (${await refusal(res)}), and the answer that waited for your passkey did not go. Send it again, or dismiss the card again`);
+      return;
+    }
     store.del(`draft:${c.id}:${c.version}`);
     store.del(`draft:${c.id}:comment`);
     forgetEdits(c.id);
@@ -943,8 +947,7 @@ export function App() {
     answered(c.id);
   };
   const picksOf = (c) => approvalPicks[`${c.id}:${c.version}`] || {};
-  const APPROVAL_CHANGED = 'you changed the approval while its passkey prompt was open. Send the answer again';
-  const toggleApproval = (c, i, on) => { withdrawPrompt(c.id, APPROVAL_CHANGED); begin(c); if (on) readCarrier(c); setPick(c, i, on); };
+  const toggleApproval = (c, i, on) => { answerChanged(c); begin(c); if (on) readCarrier(c); setPick(c, i, on); };
   const setPick = (c, i, on) => setApprovalPicks((all) => {
     const next = { ...all, [`${c.id}:${c.version}`]: { ...(all[`${c.id}:${c.version}`] || {}), [i]: on } };
     store.set('approvalPicks', JSON.stringify(next));
@@ -957,7 +960,7 @@ export function App() {
   });
   // An emptied sentence turns its approval off, so words typed after it wait for a click of their own.
   const editApproval = (c, i, pane, text) => {
-    withdrawPrompt(c.id, APPROVAL_CHANGED);
+    answerChanged(c);
     changeEdits((all) => ({ ...all, [c.id]: { ...all[c.id], [i]: { pane, text } } }));
     if (!text.trim()) toggleApproval(c, i, false);
   };
@@ -1018,47 +1021,78 @@ export function App() {
     const c = cards.find((x) => x.id === id);
     return JSON.stringify([c && c.version, c && c.agent, states[id] === 'closed', answers[id] && answers[id].savedAt]);
   };
-  const saysWhy = (id, why) => setAnswerErrors((all) => ({ ...all, [id]: why }));
-  const withdrawPrompt = (id, why) => {
-    const open = signingRef.current;
-    if (!open || open.id !== id || open.abort.signal.aborted) return;
-    open.abort.abort();
-    if (why) saysWhy(id, why);
+  // The drafts an answer is made of, as this device keeps them. A value typed in a sealed field is in none, since only the
+  // page's memory has it: a change to one withdraws the prompt as it happens, like any other input on the card.
+  const draftsOf = (c) => ({
+    form: JSON.stringify(store.get(`draft:${c.id}:${c.version}`)),
+    comment: JSON.stringify(store.get(`draft:${c.id}:comment`)),
+    remarks: JSON.stringify(readRemarks(c.id)),
+    images: JSON.stringify(pastedImages.list(c.id).map((x) => x.key)),
+    edits: JSON.stringify((store.get('approvalEdits') || {})[c.id]),
+  });
+  // Once the inbox has an answer, the drafts it was made of leave this device. One that changed since is not in it.
+  const forgetSent = (c, sent, saved, revoked = []) => {
+    const now = draftsOf(c);
+    const same = (k) => now[k] === sent[k];
+    if (same('edits')) forgetEdits(c.id, saved);
+    if (same('images')) clearPasted(c.id);
+    if (same('remarks')) clearRemarks(c.id);
+    if (same('form')) store.del(`draft:${c.id}:${c.version}`);
+    setSecretMarks((all) => ({ ...all, [c.id]: (all[c.id] || []).filter((x) => !revoked.includes(x)) }));
   };
+  const saysWhy = (id, why) => setAnswerErrors((all) => ({ ...all, [id]: why }));
+  const isWaiting = (id) => { const open = signingRef.current; return !!open && open.id === id && !open.abort.signal.aborted; };
+  const withdrawPrompt = (id, why) => {
+    if (!isWaiting(id)) return false;
+    signingRef.current.abort.abort();
+    if (why) saysWhy(id, why);
+    return true;
+  };
+  // The prompt goes at once, and the reason shows after the event: a redraw in the middle of an input event would put back
+  // the field's old text over what the person typed.
+  const answerChanged = (c) => { if (withdrawPrompt(c.id)) setTimeout(() => saysWhy(c.id, ANSWER_CHANGED)); };
 
   // An approval that a carrier types goes out signed. The passkey signs before the card leaves the screen, over the values
-  // this answer sends. `said` is the whole answer, so a second click on the same answer does nothing, while another answer
-  // to the card replaces the one that waits. It answers null when nothing goes: the person cancelled the prompt, or did
-  // something else with the card, or the card changed.
-  const signed = async (c, approved, said) => {
+  // this answer sends. `said` is the form and the comment, so a second click on the same answer does nothing, while another
+  // answer to the card replaces the one that waits. `reread` reads an HTML card's fields again, which the page cannot watch.
+  // It answers null when nothing goes: the person cancelled the prompt, or did something else with the card, or the card
+  // changed.
+  const signed = async (c, approved, said, reread) => {
     const what = JSON.stringify([said, approved]);
     const waiting = signingRef.current;
-    if (waiting && waiting.id === c.id) {
-      if (waiting.what === what && !waiting.abort.signal.aborted) return null;
+    if (isWaiting(c.id)) {
+      if (waiting.what === what) return null;
       withdrawPrompt(c.id);
     }
     if (!Object.values(approved).some(Boolean)) return {};
-    if (waiting && waiting.id !== c.id && !waiting.abort.signal.aborted) {
+    if (waiting && !waiting.abort.signal.aborted) {
       saysWhy(c.id, `the passkey prompt of “${waiting.title}” is still open. Finish or cancel it, then send this answer again`);
       return null;
     }
     const mine = { id: c.id, title: c.title, what, abort: new AbortController() };
     const before = standing(c.id);
+    const drafts = JSON.stringify(draftsOf(c));
+    let stuck = false;
     signingRef.current = mine;
     mine.done = (async () => {
-      // A browser opens one prompt at a time, so this one waits until the withdrawn one is gone.
-      if (waiting) await waiting.done;
+      // A browser opens one prompt at a time, so this one waits until the withdrawn one is gone. A browser or a password
+      // manager may keep that one open, and then only the person can close it.
+      if (waiting) stuck = await Promise.race([waiting.done.then(() => false), new Promise((r) => { setTimeout(r, PROMPT_CLOSE_MS, true); })]);
+      if (stuck) throw new Error('the earlier passkey prompt is still open. Close it, then send the answer again');
       // A result says which version it describes. A patch of the pull requests alone carries it to the new version, so a
       // sentence typed before one needs no passkey again, while a revision that asks again does.
       const last = detail && detail.card && detail.card.id === c.id && detail.answer;
       const results = last ? (last.approvalResults || []).map((r) => (r && (r.version ?? last.version) === c.version ? r : null)) : undefined;
-      return signApprovals(c, approved, results, mine.abort.signal);
+      const approvals = await signApprovals(c, approved, results, mine.abort.signal);
+      if (approvals.sealed && reread && JSON.stringify(await reread()) !== JSON.stringify(said[0])) throw new Error(ANSWER_CHANGED);
+      return approvals;
     })().then((approvals) => ({ approvals }), (e) => ({ why: String((e && e.message) || e) }));
+    mine.done.then(() => { if (signingRef.current === mine) signingRef.current = stuck ? waiting : null; });
     const { approvals, why } = await mine.done;
-    if (signingRef.current === mine) signingRef.current = null;
     if (mine.abort.signal.aborted) return null;
     if (why) saysWhy(c.id, why);
     else if (standing(c.id) !== before) saysWhy(c.id, 'the card changed while its passkey prompt was open. Read it again, then send your answer');
+    else if (approvals.sealed && JSON.stringify(draftsOf(c)) !== drafts) saysWhy(c.id, ANSWER_CHANGED);
     else return approvals;
     return null;
   };
@@ -1075,6 +1109,7 @@ export function App() {
     const approvals = await signed(c, approved, [picked, comment]);
     if (!approvals) return;
     // The next card opens now, and the answer goes behind it. Nothing the page draws reads the reply.
+    const sent = draftsOf(c);
     const entry = sendCard(c);
     let sealed;
     // A secret that cannot be sealed stops the answer, and its field says why: the person typed it to send it.
@@ -1099,14 +1134,10 @@ export function App() {
     // The reply carries the answer, so the outbox shows it now instead of waiting for the next read of the whole state.
     const saved = await res.json().catch(() => null);
     applyAnswer(c.id, saved);
-    forgetEdits(c.id, saved);
     // The inbox has it, so its notice goes and the draft the person sent leaves this device.
     sweepRef.current(stateRef.current, true, c.id);
-    clearPasted(c.id);
     forgetSecrets(c.id);
-    clearSecretMarks(c.id);
-    store.del(`draft:${c.id}:${c.version}`);
-    clearRemarks(c.id);
+    forgetSent(c, sent, saved, revokeSecrets);
   }
 
   // Send the draft of a card its agent took back, as a late answer. The page stays on the card, which then shows the
@@ -1340,7 +1371,7 @@ export function App() {
     const inForm = !current.archivedAt && !(current.broadcast && !current.closed) && (current.html !== undefined || hasCommentField(current));
     // The remarks on the card's own words and the ones on its HTML page are two lists of the same answer.
     const remarks = { sent: a ? a.comments : undefined, resetAt: a ? a.savedAt : 0, enabled: !current.archivedAt && !current.broadcast && current.closed?.kind !== 'dismissed' };
-    const card = h('div', { className: 'focus-card', 'data-card': current.id, onInputCapture: () => begin(current), onClickCapture: (e) => { if (e.target instanceof Element && e.target.closest('[role="radio"], [role="checkbox"]')) begin(current); }, ref: (el) => {
+    const card = h('div', { className: 'focus-card', 'data-card': current.id, onInputCapture: () => { answerChanged(current); begin(current); }, onClickCapture: (e) => { if (e.target instanceof Element && e.target.closest('[role="radio"], [role="checkbox"]')) { answerChanged(current); begin(current); } }, ref: (el) => {
       cardBoxRef.current = el;
       if (!el || scrollToRef.current !== current.id) return;
       scrollToRef.current = null;
@@ -1412,23 +1443,22 @@ export function App() {
         : current.html !== undefined
         ? h(HtmlCard, { key: current.id, card: current, remarks, onOpenError: openFailed(current.id), beforeComment: beforeSend, onBegin: () => begin(current), onSkip: skip, answerStays: () => answerStays(current),
           onForward: offersForward(current) ? (values, comment) => passOn(current, 'forward', values, comment) : undefined,
-          onHandOver: offersHandOver(current) ? (values, comment) => passOn(current, 'hand-over', values, comment) : undefined, allowed: !!(state.settings && state.settings.allowHtml), onAnswer: async (values, comment, { fromFrame = false } = {}) => {
+          onHandOver: offersHandOver(current) ? (values, comment) => passOn(current, 'hand-over', values, comment) : undefined, allowed: !!(state.settings && state.settings.allowHtml), onAnswer: async (values, comment, { fromFrame = false, collect } = {}) => {
           // The page sends an approval with its own Send answer, so a frame's answer has none and asks for no passkey.
           const approved = approvalValues(current, fromFrame || current.closed ? {} : picksOf(current), approvalEdits[current.id]);
-          const approvals = await signed(current, approved, [values, comment]);
+          const approvals = await signed(current, approved, [values, comment], collect);
           if (!approvals) return false;
           const images = pastedImages.payload(current.id);
           const comments = readRemarks(current.id);
           // The card opens the next one now, as any other card does, and comes back if the inbox refuses.
+          const sent = draftsOf(current);
           const entry = sendCard(current);
           const res = await postAnswer(current.id, { values: { ...values, ...approved }, ...approvals, comment, ...(comments.length ? { comments } : {}), version: current.version, ...(images.length ? { images } : {}), ...(revokeSecrets.length ? { revokeSecrets } : {}) });
           if (!res.ok) { restore(current, entry, await refusal(res)); return false; }
           const saved = await res.json().catch(() => null);
           applyAnswer(current.id, saved);
-          forgetEdits(current.id, saved);
           sweepRef.current(stateRef.current, true, current.id);
-          clearPasted(current.id);
-          clearRemarks(current.id);
+          forgetSent(current, sent, saved, revokeSecrets);
           return true;
         }, onDismiss: (values, comment) => dismiss(current, values, comment) })
         : h(CardProse.Provider, { value: proseText }, h(CardView, { key: `${current.id}:${a ? a.savedAt : 0}:${discarded[current.id] || 0}`, draftKey, card: current, recommendationText, beforeComment: beforeSend, answerStays: () => answerStays(current), onAction: (ev) => onAction(current, ev) })),
@@ -1564,6 +1594,9 @@ function ClearButton({ count, held = 0, messages = 0, closedMessages = 0 }) {
 const OCTOCAT = 'M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z';
 
 // The card on screen is in the address as #card=<id>, beside the sign-in token while it is there.
+// Why an answer that waited for the passkey did not go, and how long a withdrawn prompt has to close.
+const ANSWER_CHANGED = 'you changed the answer while its passkey prompt was open. Send the answer again';
+const PROMPT_CLOSE_MS = 1_000;
 const cardInAddress = () => {
   const m = /(?:^#|&)card=([^&]+)/.exec(location.hash);
   try { return m ? decodeURIComponent(m[1]) : null; } catch { return null; }

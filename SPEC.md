@@ -2113,7 +2113,11 @@ Signing protects against a changed or leaked database, a forged request and a re
 
 The Send answer button opens one passkey prompt for each approval that is on and not yet typed, while the card stays on screen. Its signature covers the values that the answer then sends, and a second click on the same answer doesn't open another prompt. When the person cancels the prompt, or the carrier pinned a passkey of another address, the page doesn't send the answer and the card says why.
 
-What the person does to the card while its prompt is open replaces the answer that waits. The page withdraws the prompt and doesn't send that answer when the person turns an approval on or off, edits its sentence, dismisses the card, chooses Forward or Hand over, or sends another answer, also from the card's own page. When the passkey has signed, the page sends the answer only if the card still has the same version, agent and answer and is still open. Otherwise the card says that it changed. A browser shows one prompt at a time, so an approval on another card waits, and that card names the one whose prompt is open.
+What the person does to the card while its prompt is open replaces the answer that waits. Any change to that answer withdraws the prompt, and the answer isn't sent. This holds for each approval and form field, for the comment with its remarks and images, and for a secret that the person takes back or keeps. The card says so and keeps the change for the next Send answer. The page can't watch the fields inside an HTML card, so it collects them again after the signature and doesn't send the answer if they differ. Dismiss, Forward, Hand over and another answer to the card withdraw the prompt too. After a send, the page deletes only the drafts that went with it.
+
+When the passkey has signed, the page sends the answer only if, as far as the page has heard, the card is still open with the same version, agent and answer. Otherwise the card says that it changed. A change made on another device just before the page hears of it doesn't stop an answer the person then signs. The inbox refuses to type for a card with a new version, or one its agent closed. For a dismissal or another answer, the inbox keeps the last answer it gets, as on every card.
+
+A browser shows one prompt at a time. An approval on another card waits, and that card gives the title of the one whose prompt is open. When the browser doesn't close a prompt that the page withdrew, the card says to close it first.
 
 ### The digest of a signed approval
 
