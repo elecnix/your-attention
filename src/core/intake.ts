@@ -3,7 +3,7 @@
 // stored card, the catalog and the tag rules, and stores the result itself. The body and the tags are two calls, because
 // the inbox checks the drafted body and the attachments before it checks a tag.
 import { InboxError } from './errors.ts';
-import { checkTagSide, keptTagFrom, mergeDefaultTags, ownTags, PRIORITY_TAG, priorityTagMessage } from './tags.ts';
+import { checkTagSide, keptTagFrom, mergeDefaultTags, PRIORITY_TAG, priorityTagMessage, tagObject } from './tags.ts';
 import type { Card, CardVersion, NewCard, Template } from './types.ts';
 import { distinctWidgets, expandWidgets, fill, type WidgetSource } from './widgets.ts';
 
@@ -68,7 +68,7 @@ export interface TagRules {
  * says how soon it needs an answer. A patch, and a card outside the rules, keep the tags they send. Any revision keeps
  * the record of who set a tag for the keys the card still has. */
 export function draftTags(request: { kind: RequestKind; tags: NewCard['tags'] }, stored: Pick<Card, 'tagFrom'> | undefined, rules: TagRules | undefined): Pick<Card, 'tags' | 'tagFrom'> {
-  const tags = request.kind === 'patch' || !rules ? request.tags : underRules(ownTags(request.tags), rules);
+  const tags = request.kind === 'patch' || !rules ? request.tags : underRules(request.tags === undefined || request.tags === null ? undefined : tagObject(request.tags), rules);
   return { tags, tagFrom: keptTagFrom(stored?.tagFrom, tags) };
 }
 
