@@ -270,7 +270,7 @@ const takesOnce = (ms: number, text = '') => `${CARD}<p>${text}</p><input id=own
 const again = (page: Page) => page.getByRole('button', { name: 'Show the page again' });
 const count = (lines: string[], line: string) => lines.filter((l) => l === line).length;
 /** The page says on the console which of its elements gets the focus, since a test that asks the page would activate it. */
-const sayFocus = (page: Page) => page.addInitScript(() => addEventListener('focusin', (e) => console.log(`page focus ${(e.target as Element).className}`), true));
+const sayFocus = (page: Page) => page.addInitScript(() => { if (window === window.top) addEventListener('focusin', (e) => console.log(`page focus ${(e.target as Element).className}`), true); });
 /** Open the page on a card, rest in its comment box, and let the agent revise the card to one that takes the focus once. */
 async function hiddenByRevision(page: Page, ms: number) {
   await sayFocus(page);
