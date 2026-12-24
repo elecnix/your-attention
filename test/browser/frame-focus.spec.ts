@@ -17,11 +17,13 @@ test.afterEach(async () => { await inbox.close(); });
 
 const approvals = [{ pane: 'w6P:p2', text: 'Yes, push the tag.' }];
 const BUTTON = "<button id=b style='width:200px;height:60px' onclick=\"yourAttention.answer({colour:'blue'},'')\">Blue</button>";
-/** A card that takes the focus `ms` after it loads: once, or again and again with an answer each time. */
-const taker = (ms: number, again = false) => `${BUTTON}<input id=own name=own><script>
+/** A card that takes the focus `when` ms after it loads, or when the page tells it to: once, or again and again
+ *  with an answer each time. */
+const taker = (when: number | 'go', again = false) => `${BUTTON}<input id=own name=own><script>
   addEventListener('keydown', function (e) { console.log('key ' + e.key); }, true);
   function take() { window.focus(); document.getElementById('own').focus(); ${again ? "yourAttention.answer({ own: 'yes' }, '');" : ''} }
-  setTimeout(function () { ${again ? 'setInterval(take, 5)' : 'take()'} }, ${ms});</script>`;
+  function start() { ${again ? 'setInterval(take, 5)' : 'take()'} }
+  ${when === 'go' ? "addEventListener('message', function (e) { if (e.data === 'go') start(); })" : `setTimeout(start, ${when})`};</script>`;
 const frames = (page: Page) => page.locator('iframe.html-card');
 const comment = (page: Page) => page.locator('.html-answer label textarea');
 const keysInCard = (page: Page) => { const keys: string[] = []; page.on('console', (m) => { if (m.text().startsWith('key ')) keys.push(m.text().slice(4)); }); return keys; };
@@ -30,43 +32,63 @@ async function show(page: Page, id: string, html: string, more: object = {}) {
   await inbox.openCard(page, 'Pick a colour');
   await htmlCardFrame(page);
 }
+/**
+ * Tell the card to take the focus once the `n`th `type` event from now is over. A key press or a click still on its way
+ * when the page removes the frame may never be confirmed to Playwright, and its call then hangs until the test times out.
+ * So no test presses a key or clicks while the card takes the focus: each waits for the page to say it stopped the card.
+ */
+const takeAfter = (page: Page, type: 'keyup' | 'click', n: number) => page.evaluate(([event, count]) => {
+  let left = count;
+  const on = () => {
+    if (--left > 0) return;
+    removeEventListener(event, on, true);
+    setTimeout(() => (document.querySelector('iframe.html-card') as HTMLIFrameElement).contentWindow!.postMessage('go', '*'), 0);
+  };
+  addEventListener(event, on, true);
+}, [type, n] as const);
+const stopped = async (page: Page) => {
+  await expect(page.locator('.html-stopped')).toBeVisible();
+  await expect(frames(page)).toHaveCount(0);
+};
+/** Write a comment, with a few real keys before and after the card takes the focus. The box keeps every one of them. */
+async function typeOver(page: Page) {
+  await comment(page).fill('The blue one matches the door, so take it. ');
+  await takeAfter(page, 'keyup', 3);
+  await page.keyboard.type('Not');
+  await stopped(page);
+  await expect(comment(page)).toBeFocused();
+  await page.keyboard.type(' yet');
+  await expect(comment(page)).toHaveValue('The blue one matches the door, so take it. Not yet');
+  // An answer the page held would go within five seconds of the last key.
+  await page.waitForTimeout(5_500);
+}
 const answerOf = async (id: string) => (await inbox.detail(id)).answer;
 
 test('the comment box keeps what the person types when a card takes the focus', async ({ page }) => {
   const keys = keysInCard(page);
-  await show(page, 'comment', taker(2_500, true));
-  await comment(page).click();
-  const text = 'For the agent, typed over the moment the card takes the focus, and on past it to the end of the line.';
-  await comment(page).pressSequentially(text, { delay: 40 });
-  // A key on its way at that very moment can be lost, so the test allows one.
-  expect(keys.length).toBeLessThanOrEqual(1);
-  expect((await comment(page).inputValue()).length).toBeGreaterThanOrEqual(text.length - 1);
-  await expect(frames(page)).toHaveCount(0);
+  await show(page, 'comment', taker('go', true));
+  await typeOver(page);
+  expect(keys).toEqual([]);
   await expect(page.locator('.html-stopped')).toContainText('What you typed is still here');
-  await page.waitForTimeout(5_500);
   expect(await answerOf('comment')).toBeUndefined();
 });
 
 test('a card stays unanswered while the person types a long comment', async ({ page }) => {
-  test.setTimeout(45_000);
-  await show(page, 'typing-on', taker(3_000, true));
-  await comment(page).click();
-  for (let i = 0; i < 45; i++) { await page.keyboard.type('x'); await page.waitForTimeout(200); }
+  await show(page, 'typing-on', taker('go', true));
+  await typeOver(page);
   expect(await answerOf('typing-on')).toBeUndefined();
 });
 
 test('a reopened card with Approve on stays unanswered while the person types a comment', async ({ page }) => {
-  test.setTimeout(45_000);
   await inbox.agent.post({ id: 'other', agent: 's-other', title: 'Another card', text: 'Read me.', priority: 'later' });
-  await show(page, 'reopened', taker(3_000, true), { approvals });
+  await show(page, 'reopened', taker('go', true), { approvals });
   await page.locator('.approval-toggle').click();
   await page.locator('.q', { hasText: 'Another card' }).click();
   await expect(frames(page)).toHaveCount(0);
   await page.locator('.q', { hasText: 'Pick a colour' }).click();
   await htmlCardFrame(page);
   await expect(page.locator('.approval-toggle')).toHaveAttribute('aria-pressed', 'true');
-  await comment(page).click();
-  for (let i = 0; i < 45; i++) { await page.keyboard.type('x'); await page.waitForTimeout(200); }
+  await typeOver(page);
   expect(await answerOf('reopened')).toBeUndefined();
   expect(typed).toEqual([]);
 });
@@ -78,12 +100,20 @@ test('a card stays unanswered while the person presses keys outside every field'
   await page.locator('.approval-toggle').click();
   await page.locator('.q', { hasText: 'Another card' }).click();
   await expect(frames(page)).toHaveCount(0);
+  await page.evaluate(() => {
+    const seen = new MutationObserver(() => { if (document.querySelector('.html-stopped')) { seen.disconnect(); console.log('page stopped the card'); } });
+    seen.observe(document, { childList: true, subtree: true });
+  });
+  const announced = page.waitForEvent('console', { predicate: (m) => m.text() === 'page stopped the card', timeout: 20_000 });
   await page.locator('.q', { hasText: 'Pick a colour' }).click();
   await htmlCardFrame(page);
   await expect(page.locator('.approval-toggle')).toHaveAttribute('aria-pressed', 'true');
-  // The page is idle past every activation of its own when the card takes the focus, and the person then presses keys.
-  await page.waitForTimeout(9_000);
-  for (let i = 0; i < 60; i++) { await page.keyboard.press('x'); await page.waitForTimeout(200); }
+  // The page is idle past every activation of its own when the card takes the focus. It says on the console that it stopped
+  // the card, since a call into the page would activate it. The person then presses keys.
+  await announced;
+  await stopped(page);
+  await page.keyboard.type('xxx');
+  await page.waitForTimeout(5_500);
   expect(await answerOf('no-field')).toBeUndefined();
   expect(typed).toEqual([]);
 });
@@ -102,7 +132,7 @@ test('the page sends an approval with its own Send answer, on a reopened card to
 
 test('a card leaves the screen while the person edits an approval sentence, and comes back with its fields', async ({ page }) => {
   const keys = keysInCard(page);
-  await show(page, 'sentence', taker(4_000, true).replace(/setTimeout.*/, '</script>'), { approvals });
+  await show(page, 'sentence', taker('go'), { approvals });
   await page.frameLocator('iframe.html-card').locator('#own').fill('kept');
   // The first click after the card had the focus goes to the page, as any click on the page does.
   await page.locator('.approval-text').click();
@@ -133,9 +163,10 @@ test('a click in the card answers after the card took the focus once', async ({ 
 });
 
 test('a click in the card answers after the page stopped it and the person showed it again', async ({ page }) => {
-  await show(page, 'again', taker(2_500));
+  await show(page, 'again', taker('go'));
+  await takeAfter(page, 'click', 1);
   await comment(page).click();
-  await expect(frames(page)).toHaveCount(0, { timeout: 6_000 });
+  await stopped(page);
   await page.getByRole('button', { name: 'Show the page again' }).click();
   await (await htmlCardFrame(page)).locator('#b').click();
   await expect.poll(async () => (await answerOf('again'))?.values, { timeout: 12_000 }).toMatchObject({ colour: 'blue' });
@@ -143,13 +174,15 @@ test('a click in the card answers after the page stopped it and the person showe
 
 test('Space and Enter reach the page\'s own buttons, not the card', async ({ page }) => {
   const keys = keysInCard(page);
-  await show(page, 'buttons', taker(2_500), { approvals });
+  await show(page, 'buttons', taker('go'), { approvals });
   await comment(page).focus();
+  // Shift+Tab twice, and each sends a keyup for Tab and one for Shift.
+  await takeAfter(page, 'keyup', 4);
   await page.keyboard.press('Shift+Tab');
   await expect(page.locator('.approval').getByRole('link', { name: 'Open pane' })).toBeFocused();
   await page.keyboard.press('Shift+Tab');
+  await stopped(page);
   await expect(page.locator('.approval-toggle')).toBeFocused();
-  await expect(frames(page)).toHaveCount(0, { timeout: 6_000 });
   await page.keyboard.press('Space');
   await expect(page.locator('.approval-toggle')).toHaveAttribute('aria-pressed', 'true');
   expect(keys).toEqual([]);
@@ -157,17 +190,13 @@ test('Space and Enter reach the page\'s own buttons, not the card', async ({ pag
 
 test('a field reached with Tab keeps the keyboard too', async ({ page }) => {
   const keys = keysInCard(page);
-  // The card takes the focus as soon as the page says that Tab reached the comment box.
-  await show(page, 'tabbed', `${BUTTON}<input id="own"><script>addEventListener('keydown', function (e) { console.log('key ' + e.key); }, true);
-    addEventListener('message', function (e) { if (e.data === 'go') { window.focus(); document.getElementById('own').focus(); } });</script>`, { approvals });
+  await show(page, 'tabbed', taker('go'), { approvals });
   await page.locator('.approval').getByRole('link', { name: 'Open pane' }).focus();
-  await page.evaluate(() => document.querySelector('.html-answer label textarea')!.addEventListener('focus', () => {
-    (document.querySelector('iframe.html-card') as HTMLIFrameElement).contentWindow!.postMessage('go', '*');
-  }, { once: true }));
+  await takeAfter(page, 'keyup', 1);
   await page.keyboard.press('Tab');
-  await expect(frames(page)).toHaveCount(0);
+  await stopped(page);
   await expect(comment(page)).toBeFocused();
-  await page.keyboard.type('mine', { delay: 30 });
+  await page.keyboard.type('mine');
   await expect(comment(page)).toHaveValue('mine');
   expect(keys).toEqual([]);
 });
@@ -185,9 +214,10 @@ test('Tab still moves the focus from the page into the card', async ({ page }) =
 
 for (const key of ['Enter', 'Space']) {
   test(`${key} on Show the page again brings the card back and leaves the focus beside it`, async ({ page }) => {
-    await show(page, 'by-key', taker(2_500), { approvals });
+    await show(page, 'by-key', taker('go'), { approvals });
+    await takeAfter(page, 'click', 1);
     await comment(page).click();
-    await expect(page.locator('.html-stopped')).toBeVisible({ timeout: 6_000 });
+    await stopped(page);
     await expect(comment(page)).toBeFocused();
     // From the comment box, Shift+Tab goes back over the approval and the link under the card to the button.
     const again = page.getByRole('button', { name: 'Show the page again' });
