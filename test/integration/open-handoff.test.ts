@@ -1,15 +1,14 @@
 // The one-time address `your-attention open` gives the platform's opener: one redirect, to the user who ran it.
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
-import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
-import { handOff, ownedInProcTable, ownerCheck, pidInNetstat, type OwnerCheck } from '../../src/node/open-handoff.ts';
+import { handOff, linuxOwner, ownedInProcTable, ownerCheck, pidInNetstat, REFUSED, REFUSED_OUTSIDE_WSL, type OwnerCheck } from '../../src/node/open-handoff.ts';
+import { until } from './harness.ts';
 
 const run = promisify(execFile);
 const TARGET = 'https://inbox.example/i/abc/#signin=one-time-code';
@@ -115,7 +114,7 @@ describe('the address open gives the browser', () => {
 
   // The check looks a connection up by 127.0.0.1 and its port, so an answer to any other address would rest on the row
   // of a different connection.
-  it('refuses a request from another address, whose port this user also holds on 127.0.0.1', { skip: process.platform === 'darwin' ? 'macOS gives its loopback interface one address' : false }, async (t: TestContext) => {
+  it('refuses a request from another address, whose port this user also holds on 127.0.0.1', { skip: process.platform === 'darwin' ? 'macOS gives its loopback interface one address' : false }, async () => {
     const { address, handed } = await started();
     const port = Number(new URL(address).port);
     // A spare connection of this user, and a second one from another loopback address with the same port.
@@ -133,41 +132,69 @@ describe('the address open gives the browser', () => {
     spare.destroy();
     assert.equal((await get(address)).status, 302);
     assert.equal(await handed, 'sent');
-    t.diagnostic(`refused 127.0.0.2:${spare.localPort}`);
+  });
+
+  // A client that leaves while the check runs, which takes longest on macOS and Windows, hears no answer, so the
+  // address stays for the next request.
+  it('keeps the address for a browser that left while the check ran', async () => {
+    let release!: () => void;
+    let calls = 0;
+    const held = new Promise<boolean>((resolve) => { release = () => resolve(true); });
+    const { address, handed } = await started({ owns: async () => (++calls === 2 ? held : true), waitMs: 5_000 });
+    const gone = net.connect(Number(new URL(address).port), '127.0.0.1');
+    gone.on('error', () => {});
+    await new Promise((resolve) => gone.once('connect', resolve));
+    gone.write(`GET ${new URL(address).pathname} HTTP/1.1\r\nHost: ${new URL(address).host}\r\n\r\n`);
+    await until(() => (calls === 2 ? true : undefined), 5_000, 'the check');
+    gone.destroy();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    release();
+    assert.equal((await get(address)).headers.location, TARGET);
+    assert.equal(await handed, 'sent');
+  });
+
+  // Inside WSL, a browser outside it has no process of this user here: WSL's relay, which is root's, connects for it.
+  for (const [where, release, owner, outside] of [
+    ['inside WSL, with no process on this side', '5.15.167.4-microsoft-standard-WSL2', undefined, true],
+    ['inside WSL, through the relay of root', '5.15.167.4-microsoft-standard-WSL2', 0, true],
+    ['inside WSL, with another user on the connection', '5.15.167.4-microsoft-standard-WSL2', 1001, false],
+    ['on plain Linux, with no process on the connection', '6.11.0-26-generic', undefined, false],
+    ['on plain Linux, with root on the connection', '6.11.0-26-generic', 0, false],
+  ] as const) {
+    it(`names what refused a browser ${where}`, async () => {
+      const said: string[] = [];
+      let calls = 0;
+      const row = (peer: number, port: number) => `0: 0100007F:${peer.toString(16).toUpperCase().padStart(4, '0')} 0100007F:${port.toString(16).toUpperCase().padStart(4, '0')} 01 0:0 0:0 0 ${owner} 0 1`;
+      const { address, handed } = await started({
+        owns: async (peer, port) => (calls++ === 0 ? true : linuxOwner(peer, port, { release, uid: 1000, table: () => (owner === undefined ? '' : row(peer, port)), littleEndian: true })),
+        onRefused: (message) => said.push(message),
+        waitMs: 300,
+      });
+      assert.equal((await get(address)).status, 403);
+      assert.deepEqual(said, [outside ? REFUSED_OUTSIDE_WSL : REFUSED], 'said at once, while the command still waits');
+      assert.equal(await handed, 'refused');
+    });
+  }
+
+  it('accepts the connection of a command that runs as root, inside WSL too', () => {
+    const table = () => '0: 0100007F:9C40 0100007F:1388 01 0:0 0:0 0 0 0 1';
+    const at = (uid: number, rows = table) => linuxOwner(40000, 5000, { release: '5.15.167.4-microsoft-standard-WSL2', uid, table: rows, littleEndian: true });
+    assert.equal(at(0), true);
+    assert.equal(at(0, () => ''), 'outside-wsl');
+    assert.equal(at(0, () => table().replace(' 0 0 1', ' 1001 0 1')), false);
   });
 
   // Another user's request needs a second account, which a CI runner can give and a person's own machine must not.
-  it('refuses a request from another user of this computer', async (t: TestContext) => {
+  it('refuses a request from another user of this computer', { skip: process.platform === 'win32' ? 'the runner would need a new account' : false }, async (t: TestContext) => {
     if (!process.env['CI']) { t.skip('needs a second user account, which only a CI runner lends'); return; }
-    if (process.platform !== 'win32') {
-      try { execFileSync('sudo', ['-n', 'true'], { stdio: 'ignore' }); } catch { t.skip('this runner has no sudo without a password'); return; }
-    }
+    try { execFileSync('sudo', ['-n', 'true'], { stdio: 'ignore' }); } catch { t.skip('this runner has no sudo without a password'); return; }
     const { address, handed } = await started();
-    assert.equal(await statusAsAnotherUser(address), '403');
+    const curl = ['--silent', '--noproxy', '*', '--output', os.devNull, '--write-out', '%{http_code}', address];
+    assert.equal((await run('sudo', ['-n', '-u', 'nobody', 'curl', ...curl])).stdout, '403');
     assert.equal((await get(address)).status, 302);
     assert.equal(await handed, 'sent');
   });
 });
-
-async function statusAsAnotherUser(address: string): Promise<string> {
-  const curl = ['--silent', '--noproxy', '*', '--output', process.platform === 'win32' ? 'NUL' : os.devNull, '--write-out', '%{http_code}', address];
-  if (process.platform !== 'win32') return (await run('sudo', ['-n', '-u', 'nobody', 'curl', ...curl])).stdout;
-  const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ya-other-')), 'status');
-  const script = `
-    $ErrorActionPreference = 'Stop'
-    $password = ConvertTo-SecureString $env:YA_OTHER_PASSWORD -AsPlainText -Force
-    New-LocalUser -Name yaother -Password $password | Out-Null
-    try {
-      $credential = [pscredential]::new("$env:COMPUTERNAME\\yaother", $password)
-      Start-Process -FilePath "$env:SystemRoot\\System32\\curl.exe" -ArgumentList '${curl.map((a) => (a === '*' ? '"*"' : a)).join("','")}' -Credential $credential -WorkingDirectory 'C:\\' -RedirectStandardOutput '${out}' -Wait
-    } finally { Remove-LocalUser -Name yaother }
-  `;
-  // A runner's own shell is PowerShell 7, and its module path stops Windows PowerShell from loading its modules.
-  const env: NodeJS.ProcessEnv = { ...process.env, YA_OTHER_PASSWORD: `Ya1!${randomBytes(12).toString('base64url')}` };
-  for (const name of Object.keys(env)) if (name.toLowerCase() === 'psmodulepath') delete env[name];
-  await run('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], { env });
-  return fs.readFileSync(out, 'utf8');
-}
 
 describe('the owner of a connection, as the system reports it', () => {
   const row = (local: string, remote: string, state: string, uid: number) => `   0: ${local} ${remote} ${state} 00000000:00000000 00:00000000 00000000  ${uid}        0 1 1`;

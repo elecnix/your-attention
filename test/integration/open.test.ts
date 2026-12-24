@@ -2,13 +2,13 @@
 // can seal its answer with crypto.subtle. That is the loopback name for an inbox bound to every interface, and the
 // address the inbox published for one bound to a single interface, which nothing reaches on loopback.
 import assert from 'node:assert/strict';
-import { execFile, spawnSync } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { fakeBrowser, type FakeBrowser } from './fake-browser.ts';
-import { ROOT, startServe, stopAndRemove } from './harness.ts';
+import { ROOT, startServe, stopAndRemove, until } from './harness.ts';
 
 const CLI = ['--disable-warning=ExperimentalWarning', path.join(ROOT, 'src/cli.ts')];
 
@@ -118,6 +118,25 @@ describe('your-attention open', () => {
       stub.closeAllConnections();
       await new Promise<void>((resolve) => stub.close(() => resolve()));
       fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  // A browser whose connection is not this user's, as one behind a relay is, hears it from the terminal at once, and
+  // not when the minute ends. A second loopback address stands in for it, which only Linux has without setup.
+  it('says at once that a browser cannot be verified, and how to sign in instead', { skip: process.platform !== 'linux' ? 'needs a second loopback address' : false }, async () => {
+    const { home, env } = sandbox();
+    for (const name of ['xdg-open', 'open']) fs.writeFileSync(path.join(home, 'bin', name), `#!/bin/sh\ncurl --silent --noproxy '*' --interface 127.0.0.2 --output /dev/null "$1"\n`, { mode: 0o755 });
+    const { child } = await startServe(env, home);
+    const open = spawn(process.execPath, [...CLI, 'open'], { env, stdio: ['ignore', 'ignore', 'pipe'] });
+    try {
+      let stderr = '';
+      open.stderr.on('data', (d) => { stderr += d; });
+      await until(() => (stderr.includes('\n') ? true : undefined), 15_000, 'the refusal on stderr');
+      assert.match(stderr, /could not be verified as yours.*press Ctrl\+C and run `your-attention open --link`/);
+      assert.equal(open.exitCode, null, 'the command still waits for a browser of this user');
+    } finally {
+      open.kill();
+      await stopAndRemove(child, home);
     }
   });
 

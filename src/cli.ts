@@ -892,7 +892,7 @@ switch (command) {
     const handed = await handOff(own, (address, failed) => execFile(opener, [address], (err) => {
       // explorer ends with status 1 after it opened the address, so there only a failure to start counts.
       if (err && (process.platform !== 'win32' || typeof err.code === 'string')) failed();
-    }), { onRefused: () => console.error(`${HAND_OFF_ADVICE.refused} If your browser shows that, ${byHand.charAt(0).toLowerCase()}${byHand.slice(1)}`) });
+    }), { onRefused: (message) => console.error(message) });
     if (handed !== 'sent') fail(`${HAND_OFF_ADVICE[handed]} ${byHand}`);
     break;
   }
