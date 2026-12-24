@@ -95,7 +95,9 @@ export function HtmlRemarks({ card, frameRef, nonce, shown, enabled, resetAt = 0
   });
   return h('div', { className: 'html-remarks' },
     h('div', { className: 'html-frame', ref: edge }, children,
-      enabled && (shown || open) && h('div', { className: 'html-remark-bar' },
+      // The bar keeps its room while the frame is away. The frame comes back as the person presses a button below it, and
+      // that button must not move under the pointer.
+      enabled && h('div', { className: 'html-remark-bar' },
         form && editing === undefined ? form
           : h('button', { type: 'button', ref: buttonRef, className: 'btn html-remark-open', disabled: !quote || open, title: quote ? undefined : 'Select words in the page above first', onClick: openForm }, LABEL))),
     enabled && h(AnchorList, {
