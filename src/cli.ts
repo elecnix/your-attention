@@ -887,12 +887,13 @@ switch (command) {
         if (!selfAddress(new URL(own).hostname)) console.error('The inbox records no host, because it started before that record existed, so the page opens at its network address and cannot seal a secret. Run `your-attention stop` and then `your-attention start`: an inbox bound to every interface then opens a page that can, while one bound to a single interface keeps this address.');
       } catch { /* an address the opener still takes, and no note to give about it */ }
     }
+    const byHand = 'Run `your-attention open --link` and open the link it prints.';
     // The opener gets a one-time address on this computer, which leads to `own`: every user can read its arguments.
     const handed = await handOff(own, (address, failed) => execFile(opener, [address], (err) => {
       // explorer ends with status 1 after it opened the address, so there only a failure to start counts.
       if (err && (process.platform !== 'win32' || typeof err.code === 'string')) failed();
-    }));
-    if (handed !== 'sent') fail(`${HAND_OFF_ADVICE[handed]} Run \`your-attention open --link\` and open the link it prints.`);
+    }), { onRefused: () => console.error(`${HAND_OFF_ADVICE.refused} If your browser shows that, ${byHand.charAt(0).toLowerCase()}${byHand.slice(1)}`) });
+    if (handed !== 'sent') fail(`${HAND_OFF_ADVICE[handed]} ${byHand}`);
     break;
   }
   case 'tui': {

@@ -14,7 +14,8 @@ import os from 'node:os';
 import path from 'node:path';
 
 /** Whether the client end of a connection from 127.0.0.1:`peer` to 127.0.0.1:`port` belongs to this user. It answers
- * false for another user's, and for one it cannot tell. */
+ * false for another user's, and for one it cannot tell. It knows a connection by its two ports, so the caller asks
+ * only about a client whose address is 127.0.0.1. */
 export type OwnerCheck = (peer: number, port: number) => Promise<boolean>;
 
 /** `sent` once a browser has the link. `unchecked` when this computer cannot tell whose a connection is, `unopened`
@@ -27,9 +28,9 @@ export type HandOff = 'sent' | 'unchecked' | 'unopened' | 'refused' | 'unfetched
  * behind the address lasts five. */
 export const WAIT_MS = 60_000;
 
-const run = (file: string, args: string[]): Promise<string> => new Promise((resolve) => {
+const run = (file: string, args: string[]): Promise<{ out: string; pid: number | undefined }> => new Promise((resolve) => {
   // lsof and tasklist report "nothing found" with a failing status on some systems, so the output alone decides.
-  execFile(file, args, { timeout: 5_000, windowsHide: true, maxBuffer: 16 * 1024 * 1024 }, (_err, stdout) => resolve(stdout));
+  const child = execFile(file, args, { timeout: 5_000, windowsHide: true, maxBuffer: 16 * 1024 * 1024 }, (_err, out) => resolve({ out, pid: child.pid }));
 });
 
 /** One address of /proc/net/tcp or tcp6 for 127.0.0.1, in the kernel's byte order, with the IPv4-mapped form a
@@ -54,8 +55,7 @@ const linux: OwnerCheck = async (peer, port) => {
   const read = (file: string): string => {
     try { return fs.readFileSync(file, 'utf8'); } catch { return ''; }
   };
-  // The kernel writes these tables as they are read, so one read can miss a row. A missing row is read again, and a
-  // row that names another user is not.
+  // The kernel writes these tables as they are read, so one read can miss a row. A refusal is therefore read again.
   for (let i = 0; i < 3; i++) {
     const table = `${read('/proc/net/tcp')}\n${read('/proc/net/tcp6')}`;
     if (ownedInProcTable(table, peer, port, process.getuid!())) return true;
@@ -65,7 +65,7 @@ const linux: OwnerCheck = async (peer, port) => {
 
 /** lsof lists the sockets of `-u` alone, with `-a` to require both that and the port. */
 const darwin: OwnerCheck = async (peer, port) => {
-  const out = await run('/usr/sbin/lsof', ['-a', '-u', String(process.getuid!()), '-nP', `-iTCP:${port}`, '-Fn']);
+  const { out } = await run('/usr/sbin/lsof', ['-a', '-u', String(process.getuid!()), '-nP', `-iTCP:${port}`, '-Fn']);
   return out.split('\n').includes(`n127.0.0.1:${peer}->127.0.0.1:${port}`);
 };
 
@@ -82,12 +82,14 @@ export function pidInNetstat(out: string, peer: number, port: number): number | 
 
 const win32: OwnerCheck = async (peer, port) => {
   const system = path.join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32');
-  const pid = pidInNetstat(await run(path.join(system, 'netstat.exe'), ['-ano', '-p', 'TCP']), peer, port);
-  if (pid === undefined) return false;
+  const netstat = await run(path.join(system, 'netstat.exe'), ['-ano', '-p', 'TCP']);
+  const pid = pidInNetstat(netstat.out, peer, port);
+  if (pid === undefined || pid === netstat.pid) return false;
   const user = `${process.env['USERDOMAIN'] ?? os.hostname()}\\${os.userInfo().username}`;
   // With both filters a row comes back only for this user's process. Otherwise the answer is a translated sentence.
-  const out = await run(path.join(system, 'tasklist.exe'), ['/FI', `PID eq ${pid}`, '/FI', `USERNAME eq ${user}`, '/FO', 'CSV', '/NH']);
-  return out.includes(`","${pid}","`);
+  const tasklist = await run(path.join(system, 'tasklist.exe'), ['/FI', `PID eq ${pid}`, '/FI', `USERNAME eq ${user}`, '/FO', 'CSV', '/NH']);
+  // Neither tool this check started is the browser, whichever process id netstat gave.
+  return pid !== tasklist.pid && tasklist.out.includes(`","${pid}","`);
 };
 
 export const ownerCheck: OwnerCheck = (peer, port) => {
@@ -110,7 +112,7 @@ async function canCheck(port: number, owns: OwnerCheck): Promise<boolean> {
 
 /** Give `open` a one-time address on this computer that leads to `target`, and wait for the browser to ask for it.
  * `open` calls `failed` when its opener did. */
-export async function handOff(target: string, open: (address: string, failed: () => void) => void, { owns = ownerCheck, waitMs = WAIT_MS }: { owns?: OwnerCheck; waitMs?: number } = {}): Promise<HandOff> {
+export async function handOff(target: string, open: (address: string, failed: () => void) => void, { owns = ownerCheck, waitMs = WAIT_MS, onRefused = () => {} }: { owns?: OwnerCheck; waitMs?: number; onRefused?: () => void } = {}): Promise<HandOff> {
   const location = new URL(target).href;
   const secret = `/${randomBytes(16).toString('base64url')}`;
   const server = http.createServer();
@@ -144,7 +146,9 @@ export async function handOff(target: string, open: (address: string, failed: ()
       void (async () => {
         const wanted = (): boolean => !sent && req.method === 'GET' && req.url === secret && req.headers.host === `127.0.0.1:${port}`;
         if (!wanted()) return answer(res, 404, {});
-        if (!(await owns(req.socket.remotePort!, port).catch(() => false))) {
+        const own = req.socket.remoteAddress === '127.0.0.1' && await owns(req.socket.remotePort!, port).catch(() => false);
+        if (!own) {
+          if (!refused) onRefused();
           refused = true;
           return answer(res, 403, { 'content-type': 'text/plain; charset=utf-8' }, 'This address could not tell that you are the user who ran `your-attention open`. Run `your-attention open --link` and open the link it prints.\n');
         }

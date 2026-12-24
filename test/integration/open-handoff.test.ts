@@ -55,10 +55,12 @@ describe('the address open gives the browser', () => {
   it('refuses another user, and keeps waiting for this one', async () => {
     // The first answer is the check of the command's own connection, then another user's request, then this user's.
     const answers = [true, false, true];
-    const { address, handed } = await started({ owns: async () => answers.shift()! });
+    let told = 0;
+    const { address, handed } = await started({ owns: async () => answers.shift()!, onRefused: () => { told++; } });
     const refused = await get(address);
     assert.equal(refused.status, 403);
     assert.equal(refused.headers.location, undefined);
+    assert.equal(told, 1, 'the terminal hears of the refusal while the command still waits');
     assert.equal((await get(address)).headers.location, TARGET);
     assert.equal(await handed, 'sent');
   });
@@ -111,6 +113,29 @@ describe('the address open gives the browser', () => {
     assert.equal(await handed, 'sent');
   });
 
+  // The check looks a connection up by 127.0.0.1 and its port, so an answer to any other address would rest on the row
+  // of a different connection.
+  it('refuses a request from another address, whose port this user also holds on 127.0.0.1', { skip: process.platform === 'darwin' ? 'macOS gives its loopback interface one address' : false }, async (t: TestContext) => {
+    const { address, handed } = await started();
+    const port = Number(new URL(address).port);
+    // A spare connection of this user, and a second one from another loopback address with the same port.
+    const spare = net.connect({ port, host: '127.0.0.1', localAddress: '127.0.0.1' });
+    spare.on('error', () => {});
+    await new Promise((resolve) => spare.once('connect', resolve));
+    const other = net.connect({ port, host: '127.0.0.1', localAddress: '127.0.0.2', localPort: spare.localPort! });
+    const reply = await new Promise<string>((resolve, reject) => {
+      let text = '';
+      other.on('error', reject).on('data', (d) => { text += d; }).on('close', () => resolve(text));
+      other.once('connect', () => other.write(`GET ${new URL(address).pathname} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n\r\n`));
+    });
+    assert.match(reply, /^HTTP\/1\.1 403 /);
+    assert.equal(reply.includes('one-time-code'), false);
+    spare.destroy();
+    assert.equal((await get(address)).status, 302);
+    assert.equal(await handed, 'sent');
+    t.diagnostic(`refused 127.0.0.2:${spare.localPort}`);
+  });
+
   // Another user's request needs a second account, which a CI runner can give and a person's own machine must not.
   it('refuses a request from another user of this computer', async (t: TestContext) => {
     if (!process.env['CI']) { t.skip('needs a second user account, which only a CI runner lends'); return; }
@@ -137,7 +162,10 @@ async function statusAsAnotherUser(address: string): Promise<string> {
       Start-Process -FilePath "$env:SystemRoot\\System32\\curl.exe" -ArgumentList '${curl.map((a) => (a === '*' ? '"*"' : a)).join("','")}' -Credential $credential -WorkingDirectory 'C:\\' -RedirectStandardOutput '${out}' -Wait
     } finally { Remove-LocalUser -Name yaother }
   `;
-  await run('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], { env: { ...process.env, YA_OTHER_PASSWORD: `Ya1!${randomBytes(12).toString('base64url')}` } });
+  // A runner's own shell is PowerShell 7, and its module path stops Windows PowerShell from loading its modules.
+  const env: NodeJS.ProcessEnv = { ...process.env, YA_OTHER_PASSWORD: `Ya1!${randomBytes(12).toString('base64url')}` };
+  for (const name of Object.keys(env)) if (name.toLowerCase() === 'psmodulepath') delete env[name];
+  await run('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], { env });
   return fs.readFileSync(out, 'utf8');
 }
 
