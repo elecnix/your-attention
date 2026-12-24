@@ -204,3 +204,137 @@ test('after a patch of the pull requests, approving again asks for no passkey an
   const r = await result();
   expect([r?.version, r?.typedDigest]).toEqual([2, r?.digest]);
 });
+
+/** Hold every passkey prompt open until `finish`, which lets the virtual authenticator answer, as a person who takes their time. */
+const holdPrompt = async (page: Page) => {
+  await page.evaluate(() => {
+    const w = window as unknown as { finish: () => void; opened: number };
+    const get = navigator.credentials.get.bind(navigator.credentials);
+    const wait = new Promise<void>((r) => { w.finish = r; });
+    w.opened = 0;
+    navigator.credentials.get = async (o) => { w.opened++; await wait; return get(o); };
+  });
+  const opened = () => page.evaluate(() => (window as unknown as { opened: number }).opened);
+  return {
+    opened,
+    isOpen: () => expect.poll(opened).toBe(1),
+    /** Finish the prompt, and give an answer that should not go the time to go. */
+    finish: async () => { await page.evaluate(() => (window as unknown as { finish: () => void }).finish()); await page.waitForTimeout(1_500); },
+  };
+};
+/** Approve the card and send it, with the passkey prompt then open. */
+async function withOpenPrompt(page: Page) {
+  await withCarrier(page);
+  await post();
+  await openCard(page);
+  const prompt = await holdPrompt(page);
+  await approveAndSend(page);
+  await prompt.isOpen();
+  return prompt;
+}
+const answerNow = async (id = 'far') => (await inbox.detail(id)).answer;
+
+test.describe('while the passkey prompt is open', () => {
+  test('turning the approval off sends nothing, and the card says so', async ({ page }) => {
+    const prompt = await withOpenPrompt(page);
+    await row(page).getByRole('button', { name: 'Approved' }).click();
+    await expect(page.locator('.note.warn')).toContainText('you changed the approval while its passkey prompt was open');
+    await prompt.finish();
+    expect(await answerNow()).toBeFalsy();
+    expect(typed).toEqual([]);
+  });
+
+  test('editing the sentence sends nothing, and the next Send answer signs the edit', async ({ page }) => {
+    const prompt = await withOpenPrompt(page);
+    await row(page).getByRole('textbox').fill(EDITED);
+    await prompt.finish();
+    expect(await answerNow()).toBeFalsy();
+    await page.getByRole('button', { name: 'Send answer' }).click();
+    await expect.poll(() => typed).toEqual([[PANE, EDITED]]);
+  });
+
+  test('an answer without the approval is the one the inbox keeps', async ({ page }) => {
+    const prompt = await withOpenPrompt(page);
+    await row(page).getByRole('button', { name: 'Approved' }).click();
+    await page.getByRole('button', { name: 'Send answer' }).click();
+    await expect.poll(async () => (await answerNow())?.values).toEqual({ approval_0: false });
+    await prompt.finish();
+    expect((await answerNow())?.values).toEqual({ approval_0: false });
+    expect((await answerNow())?.previous ?? []).toEqual([]);
+    expect(typed).toEqual([]);
+  });
+
+  test('a dismissal stands', async ({ page }) => {
+    const prompt = await withOpenPrompt(page);
+    await page.getByRole('button', { name: 'Dismiss' }).first().click();
+    await expect.poll(async () => (await inbox.detail('far')).card.closed?.kind).toBe('dismissed');
+    await prompt.finish();
+    expect(await answerNow()).toBeFalsy();
+    expect(typed).toEqual([]);
+  });
+
+  for (const [button, act] of [['Forward', 'forwarding'], ['Hand over', 'handing over']] as const) {
+    test(`${act} the card sends no answer`, async ({ page }) => {
+      await inbox.agent.post({ id: 'elsewhere', agent: 's-elsewhere', title: 'A card of another agent', priority: 'later' });
+      const prompt = await withOpenPrompt(page);
+      await page.getByRole('button', { name: button, exact: true }).first().click();
+      await prompt.finish();
+      expect(await answerNow()).toBeFalsy();
+      expect(typed).toEqual([]);
+    });
+  }
+
+  test('a card its agent closes gets no answer', async ({ page }) => {
+    const prompt = await withOpenPrompt(page);
+    await inbox.agent.close('far', 'retracted', 'done');
+    await expect(page.locator('.closed-line, .closed-card, .closed').first()).toBeVisible();
+    await prompt.finish();
+    expect(await answerNow()).toBeFalsy();
+    expect(typed).toEqual([]);
+  });
+
+  test('a second click on Send answer opens no second prompt, and one answer goes', async ({ page }) => {
+    const prompt = await withOpenPrompt(page);
+    await page.getByRole('button', { name: 'Send answer' }).click();
+    await prompt.finish();
+    await expect.poll(() => typed).toEqual([[PANE, ASKED]]);
+    expect(await prompt.opened()).toBe(1);
+    expect((await answerNow())?.previous ?? []).toEqual([]);
+  });
+
+  test("an answer from the HTML card's own page is the one the inbox keeps", async ({ page }) => {
+    await inbox.server.inbox.setSettings({ allowHtml: true });
+    await withCarrier(page);
+    await inbox.agent.post({ id: 'far', agent: 's-far', title: 'Push from far-box?', html: "<button id=b onclick=\"yourAttention.answer({pick:'no'},'')\">No</button>", priority: 'now', origin: { harness: 'claude', session: 's-far', host: 'far-box' }, approvals: [{ pane: PANE, text: ASKED }] });
+    await openCard(page);
+    const frame = await htmlCardFrame(page);
+    const prompt = await holdPrompt(page);
+    await row(page).getByRole('button', { name: 'Approve' }).click();
+    await page.locator('.html-answer').getByRole('button', { name: 'Send answer' }).click();
+    await prompt.isOpen();
+    await page.waitForTimeout(5_500);
+    await frame.locator('#b').click();
+    await expect.poll(async () => (await answerNow())?.values, { timeout: 15_000 }).toEqual({ pick: 'no', approval_0: false });
+    await prompt.finish();
+    expect((await answerNow())?.values).toEqual({ pick: 'no', approval_0: false });
+    expect(typed).toEqual([]);
+  });
+
+  test('an approval on another card says which prompt is open, and goes once that one is done', async ({ page }) => {
+    await withCarrier(page);
+    await post();
+    await inbox.agent.post({ id: 'other', agent: 's-other', title: 'Tag from far-box?', priority: 'now', origin: { harness: 'claude', session: 's-other', host: 'far-box' }, approvals: [{ pane: PANE, text: EDITED }] });
+    await openCard(page);
+    const prompt = await holdPrompt(page);
+    await approveAndSend(page);
+    await prompt.isOpen();
+    await page.locator('.q', { hasText: 'Tag from far-box?' }).click();
+    await page.locator('.card-title').filter({ hasText: 'Tag from far-box?' }).waitFor();
+    await approveAndSend(page);
+    await expect(page.locator('.note.warn')).toContainText('the passkey prompt of “Push from far-box?” is still open');
+    await prompt.finish();
+    await expect.poll(() => typed).toEqual([[PANE, ASKED]]);
+    await page.getByRole('button', { name: 'Send answer' }).click();
+    await expect.poll(() => typed).toEqual([[PANE, ASKED], [PANE, EDITED]]);
+  });
+});

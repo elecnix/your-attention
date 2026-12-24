@@ -32,14 +32,14 @@ const cancelled = (e) => e && (e.name === 'NotAllowedError' || e.name === 'Abort
 
 // The one place this page asks a passkey to sign. Each use has its own challenge form, so a signature made for one is
 // none for the other: SPEC.md, "Passkey signing uses".
-const askPasskey = (challenge, { rpId, timeout, userVerification, allowCredentials }) => navigator.credentials.get({ publicKey: {
+const askPasskey = (challenge, { rpId, timeout, userVerification, allowCredentials, signal }) => navigator.credentials.get({ signal, publicKey: {
   challenge, rpId, timeout, userVerification,
   allowCredentials: allowCredentials.map((c) => ({ type: 'public-key', id: unb64url(c.id), transports: c.transports })),
 } });
 
 /** The signature of a sealed approval, over a challenge made here from the payload bytes, never one the inbox sent. */
-export const signApprovalPayload = async (payload, { credential, rpId, transports }) => askPasskey(await approvalChallenge(payload), {
-  rpId, timeout: 60_000, userVerification: 'required', allowCredentials: [{ id: credential, transports }],
+export const signApprovalPayload = async (payload, { credential, rpId, transports, signal }) => askPasskey(await approvalChallenge(payload), {
+  signal, rpId, timeout: 60_000, userVerification: 'required', allowCredentials: [{ id: credential, transports }],
 });
 
 // The carrier of each card version the person approved something on, asked for at the toggle: a browser lets a page open
@@ -59,8 +59,8 @@ export const readCarrier = (card) => { carrierOf(card).catch(() => {}); };
 
 /** What an answer sends beside its values for the approvals a carrier types: `{sealed}`, one signed entry for each, or
  * nothing when the inbox types them itself. `values` are the ones the answer sends, so what the passkey signs is what the
- * answer records. It throws a sentence when a signature could not be made, and then nothing was sent. */
-export async function signApprovals(card, values, results = []) {
+ * answer records. It throws a sentence when a signature could not be made, and then nothing was sent. `signal` withdraws the prompt. */
+export async function signApprovals(card, values, results = [], signal) {
   const on = (card.approvals || []).flatMap((a, index) => {
     const value = values[`approval_${index}`];
     const r = results[index];
@@ -68,9 +68,9 @@ export async function signApprovals(card, values, results = []) {
   });
   if (!on.length) return {};
   const carrier = await carrierOf(card).catch((e) => { throw new Error(`the page could not read which machine types the approval: ${e.message || e}`); });
-  if (!carrier) return {};
   // The next answer to this card reads the carrier again, which may have paired or pinned a passkey since.
   carrierReads.delete(`${card.id}:${card.version}`);
+  if (!carrier) return {};
   if (!PASSKEYS || !rpIdHost(location.hostname)) throw new Error(`${carrier.name} types only what your passkey signs, and this page cannot use one. Open the inbox at its https address`);
   if (!carrier.passkey) throw new Error(`${carrier.name} has pinned no passkey. Send it one from the Passkeys panel, then run its trust command`);
   const { credential, rpId = location.hostname, origin = location.origin, transports = [] } = carrier.passkey;
@@ -78,7 +78,7 @@ export async function signApprovals(card, values, results = []) {
   const sealed = {};
   for (const approval of on) {
     try {
-      sealed[approval.index] = { spawner: carrier.spawner, ...await signApproval(approval, { carrierKey: carrier.carrierKey, passkey: { credential, rpId, transports } }, { sign: signApprovalPayload }) };
+      sealed[approval.index] = { spawner: carrier.spawner, ...await signApproval(approval, { carrierKey: carrier.carrierKey, passkey: { credential, rpId, transports, signal } }, { sign: signApprovalPayload }) };
     } catch (e) {
       throw new Error(cancelled(e) ? 'the passkey was cancelled or timed out, so nothing was approved' : `the passkey could not sign the approval: ${(e && e.message) || 'the prompt failed'}`);
     }
