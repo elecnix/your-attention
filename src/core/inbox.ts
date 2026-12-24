@@ -541,11 +541,6 @@ export const ROOM_RETRY_MS = 60_000;
  * connection that stops answering heartbeats. */
 export type DeadlineKind = 'start' | 'presence' | 'pairing' | 'triage' | 'expiry' | 'purge' | 'room' | 'closes' | 'outbox' | 'sent' | 'open' | 'secret' | 'socket';
 export interface Deadline { kind: DeadlineKind; at: number }
-/** The files the next purge deletes: the ones a sweep left to it, and the ones whose delete failed, which it tries again. */
-const PENDING_FILE_DELETES = 'pending-file-deletes';
-/** The most files that list may hold for a failed delete to join it. A sweep adds past it, since nothing has tried its
- * files yet. */
-const MAX_PENDING_FILE_DELETES = 1000;
 /** The most cards one purge pass deletes, so no alarm does unbounded work. */
 export const PURGE_BATCH = 100;
 /** The share of the storage limit the purge keeps free, by deleting the oldest of those cards sooner. */
@@ -765,7 +760,7 @@ export class Inbox {
     this.store = this.live;
     this.now = now;
     this.blobs = blobs;
-    this.files = new Uploads(this.store, this.blobs, opts.uploadLimitBytes);
+    this.files = new Uploads(this.store, this.blobs, opts.uploadLimitBytes, (id) => this.listsFile(id));
     this.storageLimit = opts.storageLimitBytes;
     this.readsPerDay = opts.attachmentReadsPerDay;
     this.checkDiagram = opts.checkDiagram;
@@ -5483,8 +5478,7 @@ export class Inbox {
     // The purge that follows deletes its images, because nothing waits for a sweep and a delete may fail. They are listed
     // before the records go, so a crash between the two loses none.
     const old = this.store.list<SentCard>('sent').filter((sent) => now - sent.sentAt >= SENT_KEEP_MS);
-    const images = old.flatMap((sent) => (sent.images ?? []).flatMap((f) => (f.id ? [f.id] : [])));
-    if (images.length) this.store.put('meta', PENDING_FILE_DELETES, [...new Set([...this.pendingFileDeletes(), ...images])]);
+    this.files.discardLater(old.flatMap((sent) => fileIds(sent.images)));
     for (const sent of old) this.store.delete('sent', sent.id);
     this.expireDue();
     for (const p of this.store.list<Pairing>('pairings')) {
@@ -5616,13 +5610,14 @@ export class Inbox {
   async reset(caller: Caller): Promise<{ removed: number }> {
     if (caller.role !== 'owner') throw new InboxError(403, 'only the owner resets the inbox');
     const cards = this.store.list<Card>('cards');
-    for (const sent of this.store.list<SentCard>('sent')) {
-      this.store.delete('sent', sent.id);
-      // A sent card's images live in the blob store beside it, so a reset takes those bytes too.
-      await Promise.all((sent.images ?? []).map((f) => this.blobs.delete(f.id ?? '')));
-    }
-    for (const card of cards) await Promise.all(this.drop(card).map((f) => this.blobs.delete(f)));
+    const sent = this.store.list<SentCard>('sent');
+    // Every file is listed and every record goes before the first await. A card posted while the files are deleted is a
+    // new one, which keeps its files.
+    this.files.discardLater([...cards.flatMap((c) => this.filesOf(c)), ...sent.flatMap((m) => fileIds(m.images))]);
+    for (const { id } of sent) this.store.delete('sent', id);
+    for (const { id } of cards) this.drop(id);
     this.emit({ type: 'change', card: '' });
+    await this.files.purge();
     return { removed: cards.length };
   }
 
@@ -5632,11 +5627,10 @@ export class Inbox {
     const now = this.now();
     // Set before any work, so a pass that throws leaves a retry, and room is never due now at every call.
     if (this.needsRoom()) this.store.put('meta', PURGE_CONTINUE, { at: now + ROOM_RETRY_MS });
-    const files: string[] = [];
-    const queue = this.purgeQueue();
-    let removed = 0;
-    for (const { id, since } of queue) {
-      if (removed >= PURGE_BATCH || (now - since < PURGE_AFTER_MS && !this.needsRoom())) break;
+    // The cards this pass may delete. How many make enough room shows only as they go, so it can keep the last ones.
+    const batch = new Map<string, { card: Card; since: number }>();
+    for (const { id, since } of this.purgeQueue()) {
+      if (batch.size >= PURGE_BATCH || (now - since < PURGE_AFTER_MS && !this.needsRoom())) break;
       const card = this.store.get<Card>('cards', id);
       if (!card) {
         // A row whose card is gone would stay due forever, so it goes too.
@@ -5644,7 +5638,14 @@ export class Inbox {
         this.store.delete('summaries', id);
         continue;
       }
-      files.push(...this.drop(card));
+      batch.set(id, { card, since });
+    }
+    // Their files are listed in one write before the first record goes, so a crash loses none of them.
+    this.files.discardLater([...batch.values()].flatMap(({ card }) => this.filesOf(card)));
+    let removed = 0;
+    for (const [id, { since }] of batch) {
+      if (now - since < PURGE_AFTER_MS && !this.needsRoom()) break;
+      this.drop(id);
       removed++;
     }
     // A pass that filled its batch leaves more to delete, due at once. One that left the storage full keeps the retry it
@@ -5654,24 +5655,9 @@ export class Inbox {
     else if (earlier && !this.needsRoom()) this.store.delete('meta', PURGE_CONTINUE);
     // Every record goes before the first await, so no request sees half a batch.
     if (removed) this.emit({ type: 'change', card: '' });
-    // The records are gone already, so a failed delete must not stop the alarm that called this. R2 deletes the file
-    // 30 days after its upload anyway, and your own inbox retries the delete on its next pass.
-    const tried = [...this.pendingFileDeletes(), ...files];
-    const settled = await Promise.allSettled(tried.map((f) => this.blobs.delete(f)));
-    const failed = tried.filter((_, i) => settled[i]?.status === 'rejected');
-    // Read the list again after the await, because a sweep may have added to it meanwhile. Nothing awaits from here to
-    // the write. Only a file whose delete just failed is dropped past the cap.
-    const pending = this.pendingFileDeletes();
-    const asked = new Set(tried);
-    const added = pending.filter((f) => !asked.has(f));
-    const left = [...added, ...failed.slice(0, Math.max(0, MAX_PENDING_FILE_DELETES - added.length))];
-    if (left.length) this.store.put('meta', PENDING_FILE_DELETES, left);
-    else if (pending.length) this.store.delete('meta', PENDING_FILE_DELETES);
+    // The file of a card this pass kept comes off the list, and one whose delete fails waits for the next pass.
+    await this.files.purge();
     return { removed };
-  }
-
-  private pendingFileDeletes(): string[] {
-    return this.store.get<string[]>('meta', PENDING_FILE_DELETES) ?? [];
   }
 
   /** The cards the purge may delete, oldest first, each with the time its 30 days start: a cleared card from when the
@@ -5691,16 +5677,31 @@ export class Inbox {
     return this.storageLimit !== undefined && (this.store.bytes?.() ?? 0) > this.storageLimit * (1 - STORAGE_HEADROOM);
   }
 
-  /** Delete a card's records and search entry, and return the ids of its files and answer images, for the caller to
-   * delete. The records go first: an answer that lands while the files are deleted then finds no card, and `answer`
-   * refunds the images it had already stored instead of leaving them where this list cannot name them. */
-  private drop(card: Card): string[] {
+  /** Delete a card's records and search entry. The records go before its files: an answer that lands while the files are
+   * deleted then finds no card, and `answer` refunds the images it had already stored instead of leaving them where no
+   * list can name them. */
+  private drop(id: string): void {
+    this.store.delete('answers', id);
+    this.store.delete('cards', id);
+    this.store.index(id, '');
+  }
+
+  /** The files a card lists: its attachments, and the images of its answer and of the versions before it. */
+  private filesOf(card: Card): string[] {
     const answer = this.store.get<Answer>('answers', card.id);
-    const images = [answer, ...(answer?.previous ?? [])].flatMap((a) => a?.images ?? []);
-    this.store.delete('answers', card.id);
-    this.store.delete('cards', card.id);
-    this.store.index(card.id, '');
-    return [...(card.attachments ?? []), ...images].flatMap((f) => (f.id ? [f.id] : []));
+    return [card.attachments, answer?.images, ...(answer?.previous ?? []).map((a) => a.images)].flatMap(fileIds);
+  }
+
+  /** Whether a record still lists a file. The file's key is the id of its record, its place there and a random end, and
+   * only the id may contain a dot. The place starts with `s` for the image of a sent card.
+   *
+   * A locked inbox can't read a sent card, so the answer for its image is no. Only a sweep or a reset lists that image,
+   * to delete the record that goes with it. */
+  private listsFile(file: string): boolean {
+    const [, id = '', place = ''] = /^(.+)\.([^.]+)\.[^.]+$/.exec(file) ?? [];
+    if (place.startsWith('s')) return fileIds(this.store.get<SentCard>('sent', id)?.images).includes(file);
+    const card = this.store.get<Card>('cards', id);
+    return card !== undefined && this.filesOf(card).includes(file);
   }
 
   /** GET /v1/state: a summary of each card the page shows, with the states, presence and levels. It reads only the
@@ -5963,6 +5964,11 @@ export class Inbox {
 /** At most as many ids as a card's text links with [[card-id]]. */
 const MAX_LOOKUP = 20;
 const index = (i: number): number => i + 1;
+
+/** The keys of the files in a list, which may also name one by its address. */
+function fileIds(files: { id?: string | undefined }[] | undefined): string[] {
+  return (files ?? []).flatMap((f) => (f.id ? [f.id] : []));
+}
 
 /** The id a post gives its card, or a new one. */
 function cardId(input: NewCard): string {

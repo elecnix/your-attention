@@ -9,6 +9,10 @@ import type { Attachment } from './types.ts';
 /** The least one file counts toward the lifetime limit, so tiny files cannot buy unlimited writes. */
 export const MIN_FILE_CHARGE = 64 * 1024;
 const UPLOADED = 'uploaded-bytes';
+/** The `meta` row that lists the files to delete: ones whose delete is under way, failed, or was left to a purge. */
+const PENDING_DELETES = 'pending-file-deletes';
+/** How many files whose delete failed the list keeps. R2 deletes each one 30 days after its upload anyway. */
+const MAX_PENDING_DELETES = 1000;
 
 /** One decoded file, with the fields its reference carries. `key` is the start of its key in the blob store, which names
  * the record the file belongs to and its place there. */
@@ -33,11 +37,14 @@ export class Uploads {
   private readonly store: Storage;
   private readonly blobs: BlobStore;
   private readonly limit: number | undefined;
+  private readonly isListed: (id: string) => boolean;
 
-  constructor(store: Storage, blobs: BlobStore, limit: number | undefined) {
+  /** `isListed` says whether a record still lists a file. */
+  constructor(store: Storage, blobs: BlobStore, limit: number | undefined, isListed: (id: string) => boolean) {
     this.store = store;
     this.blobs = blobs;
     this.limit = limit;
+    this.isListed = isListed;
   }
 
   /** The bytes stored since the inbox was created, and its lifetime limit, if it has one. */
@@ -45,7 +52,7 @@ export class Uploads {
     return { used: this.store.get<number>('meta', UPLOADED) ?? 0, limit: this.limit };
   }
 
-  /** Store the files, or none of them: a file that fails takes back the others and the charge, and its error is thrown.
+  /** Store the files, or none of them: a file that fails takes back the others and the charge, and its own error is thrown.
    * `what` names them in the refusal of files past the lifetime limit.
    *
    * The charge is written before the first await, so two calls at once cannot both fit under the limit. */
@@ -75,8 +82,49 @@ export class Uploads {
     return { refs, undo };
   }
 
-  /** Delete files that no record lists any longer. Their bytes stay counted, since the limit is on what was ever stored. */
+  /** Delete files that no record lists any longer. A delete that fails is left to the next purge and never reported,
+   * because the change that dropped the file is saved already. The files are listed before the first await, so a crash
+   * while they are deleted loses none. Their bytes stay counted, since the limit is on what was ever stored. */
   async discard(ids: string[]): Promise<void> {
-    await Promise.all(ids.map((id) => this.blobs.delete(id)));
+    if (!ids.length) return;
+    this.discardLater(ids);
+    await this.deleteListed(ids);
+  }
+
+  /** Leave files to the next purge. Call it before deleting the records that list them, so a crash between the two loses
+   * no file. */
+  discardLater(ids: string[]): void {
+    if (ids.length) this.store.put('meta', PENDING_DELETES, [...new Set([...this.pending(), ...ids])]);
+  }
+
+  /** Delete every file on the list, except one that a record still lists: the change that was to delete the record
+   * stopped, or kept it. That file comes off the list. Nothing awaits between this check and the deletes, and no record
+   * can start listing a file later, because a post may refer only to a file its card has now. */
+  async purge(): Promise<void> {
+    const pending = this.pending();
+    const free = pending.filter((id) => !this.isListed(id));
+    if (free.length < pending.length) this.setPending(free);
+    await this.deleteListed(free);
+  }
+
+  /** Delete files that are on the list, and take off it each one that went. */
+  private async deleteListed(ids: string[]): Promise<void> {
+    const settled = await Promise.allSettled(ids.map(async (id) => this.blobs.delete(id)));
+    const failed = new Map(ids.map((id, i) => [id, settled[i]?.status === 'rejected']));
+    // Read after the await, because another change may have listed a file meanwhile. Nothing awaits from here to the write.
+    const pending = this.pending();
+    // Past the cap, only files of this call whose delete failed are dropped, the last ones on the list first.
+    let room = MAX_PENDING_DELETES - pending.filter((id) => !failed.has(id)).length;
+    const left = pending.filter((id) => !failed.has(id) || (failed.get(id) && room-- > 0));
+    if (left.length < pending.length) this.setPending(left);
+  }
+
+  private pending(): string[] {
+    return this.store.get<string[]>('meta', PENDING_DELETES) ?? [];
+  }
+
+  private setPending(ids: string[]): void {
+    if (ids.length) this.store.put('meta', PENDING_DELETES, ids);
+    else this.store.delete('meta', PENDING_DELETES);
   }
 }
