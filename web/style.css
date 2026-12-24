@@ -284,7 +284,7 @@
   .revised-note button { margin-left: auto; flex: none; }
   .note.ok { background: var(--ok-bg); color: var(--ok); }
   .note.late { background: var(--info-bg); color: var(--info); }
-  .html-gate, .html-stopped, .html-away { white-space: normal; }
+  .html-gate, .html-stopped, .html-returning, .html-away { white-space: normal; }
   .html-stopped .btn { margin-left: 8px; }
   .html-away { box-sizing: border-box; }
   .html-page { border-radius: 8px; outline: none; }

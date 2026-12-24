@@ -1941,7 +1941,7 @@ export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, onForward
   // so a screen reader says it again.
   const [moved, setMoved] = React.useState(0);
   const place = React.useRef(null);
-  const { halted, often, onApprove, away, showAgain } = useFrameFocus({ frameRef: ref, card, drawn: fontStyle !== null && (always || once === card.id), lastGesture: () => pageGestureAt, activationMs: ACTIVATION_MS, placeRef: place, onReturn: () => setRefused(true), onMoved: (back) => setMoved((n) => (back ? n + 1 : 0)) });
+  const { halted, often, onApprove, away, returning, showAgain } = useFrameFocus({ frameRef: ref, card, drawn: fontStyle !== null && (always || once === card.id), lastGesture: () => pageGestureAt, activationMs: ACTIVATION_MS, placeRef: place, onReturn: () => setRefused(true), onMoved: (back) => setMoved((n) => (back ? n + 1 : 0)) });
   // The form as the card last reported it, for a frame the page put away and for the one that follows it.
   const form = React.useRef(null);
   const formAtLoad = React.useRef(undefined);
@@ -2039,7 +2039,8 @@ export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, onForward
     // The new tab leaves the sandbox, so the linked page works as it does anywhere. It opens without a reference back to this page.
     // Tab does not stop on this group. It takes the focus when the button that brings the page back goes away.
     h(HtmlRemarks, { key: 'remarks', card, frameRef: ref, nonce, shown: fontStyle !== null && !halted && !away, ...remarks }, h('div', { ref: place, className: 'html-page', role: 'group', 'aria-label': 'The card\'s page', tabIndex: -1 },
-    halted && h('div', { className: 'note warn html-stopped', role: 'alert' },
+    halted && returning && h('div', { key: 'returning', className: 'note html-returning', role: 'alert' }, 'This card took the keyboard right after you showed it. The inbox hid it, and it comes back in a few seconds. What you typed is still here.'),
+    halted && !returning && h('div', { key: 'stopped', className: 'note warn html-stopped', role: 'alert' },
       often ? 'This card kept taking the keyboard, so the inbox hid it.' : 'The keyboard moved into this page without a click or the Tab key, so the inbox stopped it.',
       ' What you typed is still here. To use the page, show it again and press Tab.',
       onApprove && h('span', null, ' The focus went back to Approve, so check it before you send.'),
