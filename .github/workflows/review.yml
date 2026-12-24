@@ -5,6 +5,11 @@ name: review
 # variable edits and never a workflow edit; the credential is one secret. The
 # action is pinned to a full commit SHA, which also pins the release binary it
 # downloads, and the run log prints the endpoint and model it used.
+#
+# When Cite cannot run, for a missing key or a fork, the `cite` check fails. The
+# ruleset requires that check, and GitHub counts a skipped required job as
+# passed, so the cite job has no `if` and no `needs`: its first step fails
+# instead.
 
 on:
   pull_request_target:  # zizmor: ignore[dangerous-triggers]
@@ -21,11 +26,29 @@ concurrency:
 jobs:
   cite:
     # pull_request_target takes this file from the default branch, so a
-    # pull request cannot change its own review. Forks are not reviewed.
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    # pull request cannot change its own review. The job holds the key for
+    # every pull request, a fork's included, so no step checks out or runs
+    # anything from the pull request.
     runs-on: ubuntu-latest
     steps:
+      # A fork is refused by choice: this workflow does not spend the key on a
+      # branch from outside the repository.
+      - name: Fail when no review can run
+        env:
+          KEY_PRESENT: ${{ secrets.REVIEW_MODEL_API_KEY != '' }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          THIS_REPO: ${{ github.repository }}
+        run: |
+          if [ "$HEAD_REPO" != "$THIS_REPO" ]; then
+            echo "::error::No Cite review ran: this pull request comes from a fork, which Cite does not review. After reading the commits, a maintainer can push them to a branch in this repository and open a pull request from it."
+            exit 1
+          fi
+          if [ "$KEY_PRESENT" != "true" ]; then
+            echo "::error::No Cite review ran: the repository secret REVIEW_MODEL_API_KEY is missing or empty. The repository owner sets it, then re-run this job."
+            exit 1
+          fi
       - name: Review this pull request with Cite
+        if: github.event.pull_request.head.repo.full_name == github.repository
         uses: elecnix/cite@81f67395fb02017a5534d1cd39fd72c387de8650 # v0.16.3
         with:
           model_api_key: ${{ secrets.REVIEW_MODEL_API_KEY }}
