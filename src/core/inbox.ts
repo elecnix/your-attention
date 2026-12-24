@@ -21,7 +21,8 @@ import { commandDifference, machineDifference, maskPassword, MAX_COMMAND_CHARS, 
 import { GRANT_MAX_MS, type AccessGrant, type SecretQuery, type SecretSources, type SourceInfo, type Candidate } from './secret-sources.ts';
 import { endReason, endSecret, initialCeiling, isGrantValue, MAX_RETENTION_MS, newSecretId, noteOpened, sameSealed, secretInfo, secretLive, TOMBSTONE_MS } from './secret-records.ts';
 import { MAX_DIAGRAMS, bodyProblemsMessage, checkDiagrams, diagramMessage, findDiagrams, requireChecked, type CheckedDiagrams, type DiagramCheck } from './diagrams.ts';
-import { BUILTIN_WIDGETS, distinctWidgets, expandWidgets, fill, placementMessage, placementsIn, respond, type WidgetSource } from './widgets.ts';
+import { draftBody, type Catalog } from './intake.ts';
+import { BUILTIN_WIDGETS, placementMessage, placementsIn, respond, type WidgetSource } from './widgets.ts';
 import { WAITING_STATES, cardState, isWaiting, recipient } from './card-state.ts';
 import { clockOf, earlier, LiveIndexStorage, revokedUnannounced, type LiveCard, type LiveClock } from './live.ts';
 import { PinLock } from './pin.ts';
@@ -1272,22 +1273,13 @@ export class Inbox {
     // that pick pointing at no option, so the card keeps its options as they are.
     const picked = !!this.store.get<Answer>('answers', id) || !!before?.closed?.draft;
     this.requireMachine(input);
-    const { body, template, expanded } = this.cardBody(input);
+    // The widget record is settled here, before the hook call that reads the card goes out, so triage receives the record
+    // that the person's card shows.
+    const { body, template, widgets, responses } = draftBody({ kind: opts.revise === true ? 'patch' : 'post', body: input.body, template: input.template }, before, this.catalog);
     const secrets = body === undefined ? [] : secretInputs(String(body));
     if (body !== undefined && secrets.length) this.checkCandidates(String(body), before?.body);
     const privileged = body === undefined ? [] : this.checkPrivileged(privilegedActions(String(body)), secrets);
     const otp = body === undefined ? [] : this.checkOtp(oneTimeCodes(String(body)), agent, [...secrets, ...privileged], caller);
-    let widgets = before?.widgets;
-    let responses = before?.responses;
-    if (expanded) {
-      // A patch edits the body the widgets already filled, which no longer holds their placements, so the card keeps the
-      // widgets and responses it recorded, and adds any the patch placed. The merge sits here, before the hook call that
-      // reads the card goes out, so triage receives the record that the person's card shows.
-      const used = opts.revise === true && before?.widgets ? [...before.widgets, ...expanded.used] : expanded.used;
-      const answers = opts.revise === true && before?.responses ? [...before.responses, ...expanded.responses] : expanded.responses;
-      widgets = used.length ? distinctWidgets(used) : undefined;
-      responses = answers.length ? answers : undefined;
-    }
     let attachments = before?.attachments;
     if (input.attachments !== undefined) {
       if (!Array.isArray(input.attachments) || input.attachments.length > MAX_ATTACHMENTS) throw new InboxError(400, `a card takes at most ${MAX_ATTACHMENTS} attachments`);
@@ -1357,7 +1349,7 @@ export class Inbox {
       otpHolder: otp.length ? this.otpKeys?.holder : undefined,
       html: input.html,
       attachments: attachments?.length ? attachments : undefined,
-      template: template ?? before?.template,
+      template,
       widgets,
       responses,
       priority,
@@ -1440,28 +1432,15 @@ export class Inbox {
     }
   }
 
-  /** The body a card shows: its template filled, and its widgets placed. */
-  private cardBody(input: NewCard): { body: string | undefined; template?: Card['template']; expanded?: ReturnType<typeof expandWidgets> } {
-    let body = input.body;
-    let template: Card['template'];
-    if (input.template) {
-      const t = this.getTemplate(String(input.template.name));
-      const v = input.template.version === undefined ? t.versions.at(-1) : t.versions.find((x) => x.version === input.template?.version);
-      if (!v) throw new InboxError(404, 'unknown template version');
-      body = fill(v.source, input.template.vars ?? {});
-      template = { name: t.name, version: v.version };
-    }
-    // An empty body is no body: a client that fills a missing field with "", or an agent that sends body: "", means a
-    // card without widgets, and the body checks would otherwise refuse it for a root statement it has no reason to have.
-    if (body === undefined || String(body).trim() === '') return { body: undefined, template };
-    const expanded = expandWidgets(String(body), (name, version) => this.widgetVersion(name, version));
-    return { body: expanded.body, template, expanded };
+  /** The body a card would show. A caller that stores nothing has no use for the record of what the body placed. */
+  private shownBody(input: NewCard): string | undefined {
+    return draftBody({ kind: 'post', body: input.body, template: input.template }, undefined, this.catalog).body;
   }
 
   /** Parse every diagram the card would show, before the card commits. An await sits here, so the commit reads everything again. */
   private async checkCard(input: NewCard): Promise<CheckedDiagrams> {
     if (this.clientChecks) return new Map();
-    return checkDiagrams(findDiagrams({ text: input.text, recommendation: input.recommendation, body: this.cardBody(input).body }), this.checkDiagram);
+    return checkDiagrams(findDiagrams({ text: input.text, recommendation: input.recommendation, body: this.shownBody(input) }), this.checkDiagram);
   }
 
   /** What this inbox checks itself before it takes a card. A posting client checks the rest, from GET /v1/info. */
@@ -1482,7 +1461,7 @@ export class Inbox {
     const named = patched?.card ?? (input.id !== undefined ? this.store.get<Card>('cards', String(input.id)) : undefined);
     const kept = named && (named.token === caller.token || caller.role === 'owner') ? named : undefined;
     const files = Array.isArray(input.attachments) && !patched ? plannedAttachments(input.attachments) : kept?.attachments ?? [];
-    return { text: input.text, recommendation: input.recommendation, body: this.cardBody(input).body, attachments: namedAttachments(files) };
+    return { text: input.text, recommendation: input.recommendation, body: this.shownBody(input), attachments: namedAttachments(files) };
   }
 
   /** The page could not draw a card it shows: a diagram that mermaid cannot parse, or a body the OpenUI parser reads in part.
@@ -2598,6 +2577,12 @@ export class Inbox {
   listWidgets(): Template[] {
     return [...BUILTIN_WIDGETS, ...this.store.list<Template>('widgets').filter((w) => !BUILTIN_WIDGETS.some((b) => b.name === w.name))];
   }
+
+  /** The templates and widgets a card's body may name, as intake looks them up. */
+  private readonly catalog: Catalog = {
+    template: (name) => this.getTemplate(name),
+    widget: (name, version) => this.widgetVersion(name, version),
+  };
 
   private widgetVersion(name: string, version?: number): WidgetSource {
     const w = this.getWidget(name);

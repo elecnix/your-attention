@@ -97,6 +97,26 @@ describe('a patched card with widgets, as the card.created hook receives it', ()
     assert.deepEqual(heard[1]?.widgets, record, 'the patch keeps the record the hook receives, as it does the stored card');
     assert.deepEqual(inbox.getCard('r1').widgets, record);
   });
+
+  it('keeps the widgets and responses of a card posted again with its stored body, in the hook and in the store', () => {
+    const inbox = new Inbox(new MemoryStorage());
+    const agent = { token: 'ta', role: 'agent' as const };
+    const heard: { version: number; widgets: unknown; responses: unknown }[] = [];
+    inbox.connectExtension({ token: 'tx', role: 'extension' }, { name: 'triage', hooks: ['card.created'] }, (e) => {
+      if (e.type === 'hook' && e.hook === 'card.created') heard.push({ version: e.card.version, widgets: e.card.widgets, responses: e.card.responses });
+    });
+    inbox.saveWidget('review-request', 'root = Card([head])\nhead = CardHeader({{message}}, "review")', undefined, { response: 'Reviewed: {{message}}' });
+    inbox.postCard(agent, { id: 'r1', agent: 's1', title: 'Review', body: 'root = Card([req])\nreq = widget review-request {"message": "Adds a dashboard."}' });
+    const stored = inbox.getCard('r1');
+    inbox.postCard(agent, { id: 'r1', agent: 's1', title: 'Review, again', body: stored.body });
+    const record = {
+      widgets: [{ name: 'review-request', version: 1 }],
+      responses: [{ widget: 'review-request', version: 1, template: 'Reviewed: {{message}}', values: { message: 'Adds a dashboard.' } }],
+    };
+    assert.deepEqual(heard, [{ version: 1, ...record }, { version: 2, ...record }], 'the hook receives the record with the post and with the repost');
+    const { widgets, responses } = inbox.getCard('r1');
+    assert.deepEqual({ widgets, responses }, record, 'the stored card keeps it too');
+  });
 });
 
 describe('widget limits and records', () => {
