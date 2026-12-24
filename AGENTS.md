@@ -135,7 +135,7 @@ flowchart TB
   CK -- "POST /v1/sign-in-codes, phone QR" --> SC
   OJ -- "POST /v1/sign-in-codes" --> SC
   SC -- "#signin=code, then POST /v1/login" --> CK
-  SC -- "your-attention open: a 302 from a one-time 127.0.0.1 address, answered once, to a connection of this user alone" --> CK
+  SC -- "your-attention open: a 302 from a one-time 127.0.0.1 address, answered once, to a connection of this user alone, or inside WSL to one with no owner or with root's" --> CK
   SC -- "short code typed or link pasted on the sign-in page, then POST /v1/login: 10 wrong per 15 min" --> CK
   PERSON -- "invite code" --> WORKER
   WORKER -- "POST /new: #token=owner token, once, then POST /v1/login" --> CK

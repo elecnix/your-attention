@@ -4,7 +4,7 @@
 //
 // The one-time address is in the opener's arguments too. Its random path therefore keeps nothing from a reader of the
 // process list: the check of who holds the other end of each connection does that. An answer goes to a connection of
-// this user alone, and to none the check cannot tell.
+// this user alone, and to none the check cannot tell, except inside WSL, as `linuxOwner` says.
 import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
@@ -74,15 +74,23 @@ export function insideWsl(binfmt = '/proc/sys/fs/binfmt_misc'): boolean {
 export function linuxOwner(peer: number, port: number, from: { wsl: boolean; uid: number; table: () => string; littleEndian?: boolean }): boolean {
   const table = from.table();
   if (!from.wsl) return ownedInProcTable(table, peer, port, from.uid, from.littleEndian);
+  // This process holds its own end of the connection, so a table that lacks that row was not read whole.
+  if (procSockets(table, port, peer, from.littleEndian).length === 0) return false;
   return procSockets(table, peer, port, from.littleEndian).every((s) => s.uid === String(from.uid) || s.uid === '0');
 }
 
+/** The IPv4 and IPv6 tables. A read that fails throws, which refuses: read as an empty table, it would say that no
+ * user holds a connection. A kernel without IPv6 has no tcp6. */
+export function readTables(dir = '/proc/net'): string {
+  const read = (file: string): string => fs.readFileSync(path.join(dir, file), 'utf8');
+  let v6 = '';
+  try { v6 = read('tcp6'); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
+  return `${read('tcp')}\n${v6}`;
+}
+
 const linux: OwnerCheck = async (peer, port) => {
-  const read = (file: string): string => {
-    try { return fs.readFileSync(file, 'utf8'); } catch { return ''; }
-  };
   const wsl = insideWsl();
-  const owns = (): boolean => linuxOwner(peer, port, { wsl, uid: process.getuid!(), table: () => `${read('/proc/net/tcp')}\n${read('/proc/net/tcp6')}` });
+  const owns = (): boolean => linuxOwner(peer, port, { wsl, uid: process.getuid!(), table: readTables });
   // The kernel writes these tables as they are read, so one read can miss a row. Where a missing row refuses, a
   // refusal is read again. Inside WSL a missing row is accepted, so every read has to agree there.
   return wsl ? [owns(), owns(), owns()].every(Boolean) : owns() || owns() || owns();

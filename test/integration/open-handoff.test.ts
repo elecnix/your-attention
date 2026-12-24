@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
-import { handOff, insideWsl, linuxOwner, ownedInProcTable, ownerCheck, pidInNetstat, type OwnerCheck } from '../../src/node/open-handoff.ts';
+import { handOff, insideWsl, linuxOwner, ownedInProcTable, ownerCheck, pidInNetstat, readTables, type OwnerCheck } from '../../src/node/open-handoff.ts';
 import { until } from './harness.ts';
 
 const run = promisify(execFile);
@@ -22,6 +22,12 @@ const get = (address: string, { method = 'GET', host }: { method?: string; host?
 });
 
 const yes: OwnerCheck = async () => true;
+
+/** One line of /proc/net/tcp, little-endian, for an established socket from 127.0.0.1:`local` to 127.0.0.1:`remote`. */
+const row = (local: number, remote: number, uid: number): string => {
+  const at = (port: number) => `0100007F:${port.toString(16).toUpperCase().padStart(4, '0')}`;
+  return `0: ${at(local)} ${at(remote)} 01 0:0 0:0 0 ${uid} 0 1`;
+};
 
 /** Start a hand-off, and give its one-time address once the opener receives it. */
 async function started(opts: Parameters<typeof handOff>[2] = {}): Promise<{ address: string; handed: ReturnType<typeof handOff>; failed: () => void }> {
@@ -166,15 +172,35 @@ describe('the address open gives the browser', () => {
   ] as const) {
     it(`answers ${status} to a request ${where}`, async () => {
       let calls = 0;
-      const row = (peer: number, port: number) => `0: 0100007F:${peer.toString(16).toUpperCase().padStart(4, '0')} 0100007F:${port.toString(16).toUpperCase().padStart(4, '0')} 01 0:0 0:0 0 ${owner} 0 1`;
       const { address, handed } = await started({
-        owns: async (peer, port) => (calls++ === 0 ? true : linuxOwner(peer, port, { wsl, uid: 1000, table: () => (owner === undefined ? '' : row(peer, port)), littleEndian: true })),
+        owns: async (peer, port) => (calls++ === 0 ? true : linuxOwner(peer, port, { wsl, uid: 1000, table: () => `${row(port, peer, 1000)}\n${owner === undefined ? '' : row(peer, port, owner)}`, littleEndian: true })),
         waitMs: 300,
       });
       assert.equal((await get(address)).status, status);
       assert.equal(await handed, status === 302 ? 'sent' : 'refused');
     });
   }
+
+  // Inside WSL a missing row is accepted, so only a read that shows this process's own end can say a row is missing.
+  it('refuses inside WSL when the tables were not read', () => {
+    const at = (table: () => string) => linuxOwner(40000, 5000, { wsl: true, uid: 1000, table, littleEndian: true });
+    assert.equal(at(() => ''), false);
+    assert.equal(at(() => row(40000, 5000, 0)), false, 'a table without the end this process holds');
+    assert.equal(at(() => row(5000, 40000, 1000)), true);
+  });
+
+  it('fails a read of the tables rather than take it for an empty one', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-proc-'));
+    try {
+      assert.throws(() => readTables(dir), /ENOENT/);
+      fs.writeFileSync(path.join(dir, 'tcp'), 'rows');
+      assert.equal(readTables(dir).trim(), 'rows', 'a kernel without IPv6 has no tcp6');
+      fs.mkdirSync(path.join(dir, 'tcp6'));
+      assert.throws(() => readTables(dir), /EISDIR/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
   // Another user could stop sending and keep reading, which leaves no established socket to find.
   it('refuses another user whose socket is half closed, inside WSL too', { skip: process.platform === 'linux' ? false : 'reads the tables of Linux' }, async () => {
@@ -209,7 +235,7 @@ describe('the address open gives the browser', () => {
   });
 
   it('accepts the connection of a command that runs as root', () => {
-    const table = () => '0: 0100007F:9C40 0100007F:1388 01 0:0 0:0 0 0 0 1';
+    const table = () => `${row(5000, 40000, 0)}\n${row(40000, 5000, 0)}`;
     for (const wsl of [true, false]) assert.equal(linuxOwner(40000, 5000, { wsl, uid: 0, table, littleEndian: true }), true);
   });
 
@@ -226,17 +252,17 @@ describe('the address open gives the browser', () => {
 });
 
 describe('the owner of a connection, as the system reports it', () => {
-  const row = (local: string, remote: string, state: string, uid: number) => `   0: ${local} ${remote} ${state} 00000000:00000000 00:00000000 00000000  ${uid}        0 1 1`;
+  const line = (local: string, remote: string, state: string, uid: number) => `   0: ${local} ${remote} ${state} 00000000:00000000 00:00000000 00000000  ${uid}        0 1 1`;
   // 127.0.0.1:40000 to 127.0.0.1:5000, and the server's end of the same connection, which is this user's.
-  const server = row('0100007F:1388', '0100007F:9C40', '01', 1000);
+  const server = line('0100007F:1388', '0100007F:9C40', '01', 1000);
 
   it('reads the client end of /proc/net/tcp, and refuses what it cannot tell', () => {
     const owned = (line: string) => ownedInProcTable(`${line}\n${server}`, 40000, 5000, 1000, true);
-    assert.equal(owned(row('0100007F:9C40', '0100007F:1388', '01', 1000)), true);
-    assert.equal(owned(row('0000000000000000FFFF00000100007F:9C40', '0000000000000000FFFF00000100007F:1388', '01', 1000)), true);
-    assert.equal(owned(row('0100007F:9C40', '0100007F:1388', '01', 1001)), false, 'another user');
-    assert.equal(owned(row('0100007F:9C40', '0100007F:1388', '06', 0)), false, 'a closed socket');
-    assert.equal(owned(row('0100007F:9C41', '0100007F:1388', '01', 1000)), false, 'no row for the client');
+    assert.equal(owned(line('0100007F:9C40', '0100007F:1388', '01', 1000)), true);
+    assert.equal(owned(line('0000000000000000FFFF00000100007F:9C40', '0000000000000000FFFF00000100007F:1388', '01', 1000)), true);
+    assert.equal(owned(line('0100007F:9C40', '0100007F:1388', '01', 1001)), false, 'another user');
+    assert.equal(owned(line('0100007F:9C40', '0100007F:1388', '06', 0)), false, 'a closed socket');
+    assert.equal(owned(line('0100007F:9C41', '0100007F:1388', '01', 1000)), false, 'no row for the client');
     assert.equal(ownedInProcTable('', 40000, 5000, 1000, true), false);
   });
 
