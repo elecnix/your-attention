@@ -295,6 +295,8 @@ The dialog also shows a short code, such as `K7QM-3XTP`. Type it, or paste the s
 
 A cloud inbox works from anywhere, and your own inbox works from a phone on the same network. Your own inbox listens on every network interface, IPv4 and IPv6, by default. Its QR code opens your computer's `.local` name, such as `http://my-computer.local:4815`, and the dialog also gives an IP address, for a phone that cannot open `.local` names.
 
+An `http://` address on a local network has no encryption. Anyone who can watch that network can reuse the phone's access to your inbox. Use it only on a network you trust. For an encrypted connection, use the hosted inbox, or your own inbox behind an https relay, as in step 5.
+
 If the phone cannot open the inbox, check for a VPN on the computer that runs the inbox. A VPN that sends your home network's IPv4 traffic into its tunnel breaks every connection from the phone to that computer over IPv4. The inbox still answers over IPv6, which most home networks and phones use. Otherwise, exclude your home network from the VPN, or use a cloud inbox.
 
 ## Phone notifications

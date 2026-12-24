@@ -2335,6 +2335,15 @@ export function StartLine({ card, start, presence, answer }) {
     error && h('span', { className: 'start-error' }, error));
 }
 
+/** A host name that means the computer the browser runs on. */
+const OWN_COMPUTER = /^(localhost|127(\.\d{1,3}){3}|\[::1\]|0\.0\.0\.0)$/;
+
+/** Whether an address is plain http that crosses a network, where whoever watches it reads what the browser sends. */
+function plainHttpOnNetwork(address) {
+  const { protocol, hostname } = new URL(address);
+  return protocol === 'http:' && !OWN_COMPUTER.test(hostname) && !hostname.endsWith('.localhost');
+}
+
 // The inbox address as a QR code, to open the inbox on a phone. The code in the QR signs one phone in once, within five
 // minutes. The same link shows under the QR, with a button that copies it, for a phone whose camera opens the wrong
 // browser. A short code goes with it, to type where no link can be pasted, such as an iPhone Home Screen app.
@@ -2344,7 +2353,7 @@ export function PhoneLink() {
   const [copied, setCopied] = React.useState(null);
   const ref = React.useRef(null);
   // A phone cannot reach an address that names this computer itself, so your own inbox gives its network addresses.
-  const local = /^(localhost|127(\.\d{1,3}){3}|\[::1\]|0\.0\.0\.0)$/.test(location.hostname);
+  const local = OWN_COMPUTER.test(location.hostname);
   const [network, setNetwork] = React.useState([]);
   // A sealed inbox's address carries this browser's key after the #, so the phone opens it as well as signs in.
   const plainAddress = (local && network[0] ? network[0] : location.origin) + location.pathname;
@@ -2399,6 +2408,7 @@ export function PhoneLink() {
         h('path', { d: 'M7 12.5h2', strokeLinecap: 'round' }))),
     open && h(BarDialog, { dialogRef: ref, className: 'dialog-frame', titleId: 'qr-title', title: 'Open this inbox on your phone', onClose: close },
       h('p', null, 'Scan the code with the phone camera. The phone opens the inbox signed in.'),
+      plainHttpOnNetwork(link) && h('p', { className: 'note warn http-warning' }, 'Over http://, anyone watching the network can reuse this device\'s access to the inbox. Use it only on a trusted network, or encrypt with the hosted inbox or an https relay.'),
       h('div', { className: 'qr' }, qr && qr.failed
         ? h('p', { className: 'qr-failed' }, 'The QR code did not load. Copy the link below instead.')
         : qr && qr.drawn
