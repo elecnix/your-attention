@@ -542,8 +542,11 @@ export const ROOM_RETRY_MS = 60_000;
  * connection that stops answering heartbeats. */
 export type DeadlineKind = 'start' | 'presence' | 'pairing' | 'triage' | 'expiry' | 'purge' | 'room' | 'closes' | 'outbox' | 'sent' | 'open' | 'secret' | 'socket';
 export interface Deadline { kind: DeadlineKind; at: number }
-/** Where the purge keeps the files a delete could not remove, so your own inbox retries them on its next pass. */
+/** The files the next purge deletes: the ones a sweep left to it, and the ones whose delete failed, which it tries again. */
 const PENDING_FILE_DELETES = 'pending-file-deletes';
+/** The most files that list may hold for a failed delete to join it. A sweep adds past it, since nothing has tried its
+ * files yet. */
+const MAX_PENDING_FILE_DELETES = 1000;
 /** The most cards one purge pass deletes, so no alarm does unbounded work. */
 export const PURGE_BATCH = 100;
 /** The share of the storage limit the purge keeps free, by deleting the oldest of those cards sooner. */
@@ -5518,12 +5521,12 @@ export class Inbox {
       if (now - m.at > MESSAGE_MEMORY_MS) this.store.delete('messages', m.key);
     }
     // A card the person sent to an agent that never came back only makes the storage bigger after a while.
-    for (const sent of this.store.list<SentCard>('sent')) {
-      if (now - sent.sentAt >= SENT_KEEP_MS) {
-        this.store.delete('sent', sent.id);
-        for (const image of sent.images ?? []) void this.blobs.delete(image.id ?? '');
-      }
-    }
+    // The purge that follows deletes its images, because nothing waits for a sweep and a delete may fail. They are listed
+    // before the records go, so a crash between the two loses none.
+    const old = this.store.list<SentCard>('sent').filter((sent) => now - sent.sentAt >= SENT_KEEP_MS);
+    const images = old.flatMap((sent) => (sent.images ?? []).map((f) => f.id ?? ''));
+    if (images.length) this.store.put('meta', PENDING_FILE_DELETES, [...this.pendingFileDeletes(), ...images]);
+    for (const sent of old) this.store.delete('sent', sent.id);
     this.expireDue();
     for (const p of this.store.list<Pairing>('pairings')) {
       if (now - p.createdAt >= PAIRING_KEEP_MS) {
@@ -5694,12 +5697,22 @@ export class Inbox {
     if (removed) this.emit({ type: 'change', card: '' });
     // The records are gone already, so a failed delete must not stop the alarm that called this. R2 deletes the file
     // 30 days after its upload anyway, and your own inbox retries the delete on its next pass.
-    const retry = this.store.get<string[]>('meta', PENDING_FILE_DELETES) ?? [];
-    const settled = await Promise.allSettled([...retry, ...files].map((f) => this.blobs.delete(f)));
-    const failed = [...retry, ...files].filter((_, i) => settled[i]?.status === 'rejected').slice(0, PURGE_BATCH * 10);
-    if (failed.length) this.store.put('meta', PENDING_FILE_DELETES, failed);
-    else if (retry.length) this.store.delete('meta', PENDING_FILE_DELETES);
+    const tried = [...this.pendingFileDeletes(), ...files];
+    const settled = await Promise.allSettled(tried.map((f) => this.blobs.delete(f)));
+    const failed = tried.filter((_, i) => settled[i]?.status === 'rejected');
+    // Read the list again after the await, because a sweep may have added to it meanwhile. Nothing awaits from here to
+    // the write. Only a file whose delete just failed is dropped past the cap.
+    const pending = this.pendingFileDeletes();
+    const asked = new Set(tried);
+    const added = pending.filter((f) => !asked.has(f));
+    const left = [...added, ...failed.slice(0, Math.max(0, MAX_PENDING_FILE_DELETES - added.length))];
+    if (left.length) this.store.put('meta', PENDING_FILE_DELETES, left);
+    else if (pending.length) this.store.delete('meta', PENDING_FILE_DELETES);
     return { removed };
+  }
+
+  private pendingFileDeletes(): string[] {
+    return this.store.get<string[]>('meta', PENDING_FILE_DELETES) ?? [];
   }
 
   /** The cards the purge may delete, oldest first, each with the time its 30 days start: a cleared card from when the
