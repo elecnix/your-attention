@@ -182,6 +182,48 @@ test('on a laptop inbox, the code opens the computer\'s network name, which the 
   await expect(dialog).not.toContainText('a phone cannot open it');
 });
 
+test('the dialog warns about an http address on a network, and not about https or this computer\'s own address', async ({ page }) => {
+  const own = await startInbox();
+  let addresses: string[] = [];
+  await page.route('**/v1/addresses', (route) => route.fulfill({ json: { addresses } }));
+  const shown = async (list: string[]) => {
+    addresses = list;
+    const dialog = await openDialog(page, 'Open this inbox on your phone');
+    // The QR code waits for the addresses, so the target is settled once it is drawn.
+    await expect(dialog.locator('.qr svg')).toBeVisible();
+    return dialog;
+  };
+  try {
+    await own.open(page);
+    for (const [list, warns] of [
+      [['http://example-mac.local:4815'], true],
+      [['http://192.168.1.20:4815'], true],
+      [['https://inbox.example.com'], false],
+      [['http://localhost:4815'], false],
+      [['http://[::1]:4815'], false],
+      [[], false], // the test inbox's own 127.0.0.1
+    ] as [string[], boolean][]) {
+      const dialog = await shown(list);
+      await expect(dialog.locator('.http-warning'), list[0] ?? '127.0.0.1').toHaveCount(warns ? 1 : 0);
+      if (warns) await expect(dialog.locator('.http-warning')).toContainText('can reuse this device\'s access');
+      await page.keyboard.press('Escape');
+      await expect(dialog).toBeHidden();
+    }
+    await page.setViewportSize({ width: 390, height: 664 });
+    const dialog = await shown(['http://example-mac.local:4815']);
+    // Both show in full above the buttons, which stick to the bottom of the dialog, with no scroll.
+    const buttons = (await dialog.locator('.qr-actions').boundingBox())!;
+    for (const sel of ['.http-warning', '.qr svg']) {
+      const box = (await dialog.locator(sel).boundingBox())!;
+      expect(box.y + box.height, sel).toBeLessThanOrEqual(buttons.y);
+    }
+    await expect(dialog.getByRole('button', { name: 'Close' })).toBeInViewport();
+    expect(await dialog.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+  } finally {
+    await own.close();
+  }
+});
+
 test('the sign-in page of a laptop inbox says to run your-attention open on that computer, and how to sign in another browser', async ({ browser }) => {
   const context = await browser.newContext();
   const p = await context.newPage();
