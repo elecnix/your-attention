@@ -220,11 +220,73 @@ test('the focus stays in a dialog that the person opened with the mouse when the
 });
 
 test('the group around the card gets the focus after the page stops a card that keeps moving it', async ({ page }) => {
+  test.setTimeout(60_000);
   await sayWhenShown(page, '.html-stopped');
   const lines = await openUntouched(page, `${CARD}<input id=own><script>setTimeout(function () { setInterval(function () { window.focus(); document.getElementById('own').focus(); }, 5); }, 8000);</script>`);
   await expect.poll(() => lines.includes('shown .html-stopped'), { timeout: 15_000 }).toBe(true);
   await expect(group(page)).toBeFocused();
+  await expect(page.getByRole('alert').filter({ hasText: HID })).toBeVisible();
+  // Five times within a second hides it again, although the person asked to see it.
+  await page.getByRole('button', { name: 'Show the page again' }).click();
+  await expect.poll(() => lines.filter((l) => l === 'shown .html-stopped').length, { timeout: 15_000 }).toBe(2);
 });
+
+/** A card that moves the focus to its input every `ms`, from eight seconds after it loads. */
+const every = (ms: number) => `${CARD}<input id=own><script>setTimeout(function () { setInterval(function () { document.getElementById('own').focus(); }, ${ms}); }, 8000);</script>`;
+
+const HID = 'This card kept taking the keyboard, so the inbox hid it. What you typed is still here. To use the page, show it again and press Tab.';
+
+test('the page hides a card that moves the focus three times a second and says why, and once shown again the card stays', async ({ page }) => {
+  test.setTimeout(90_000);
+  for (const shown of ['.html-stopped', '.html-moved']) await sayWhenShown(page, shown);
+  const lines = await openUntouched(page, every(330));
+  await expect.poll(() => lines.includes('shown .html-stopped'), { timeout: 20_000 }).toBe(true);
+  const said = lines.filter((l) => l === 'shown .html-moved').length;
+  expect(said).toBeLessThan(10);
+  await page.waitForTimeout(2_000);
+  expect(lines.filter((l) => l === 'shown .html-moved').length).toBe(said);
+  await expect(group(page)).toBeFocused();
+  const message = page.getByRole('alert').filter({ hasText: HID });
+  await expect(message).toBeVisible();
+  await expect(message.getByRole('button', { name: 'Show the page again' })).toBeVisible();
+  // The button is the next stop. The card then takes the focus as before, well past the limit, and stays.
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('iframe.html-card')).toHaveCount(1);
+  await expect.poll(() => lines.filter((l) => l === 'shown .html-moved').length, { timeout: 25_000 }).toBeGreaterThan(said + 20);
+  expect(lines.filter((l) => l === 'shown .html-stopped').length).toBe(1);
+});
+
+test('a card that moves the focus every four seconds stays', async ({ page }) => {
+  test.setTimeout(75_000);
+  for (const shown of ['.html-stopped', '.html-moved']) await sayWhenShown(page, shown);
+  const lines = await openUntouched(page, every(4_000));
+  // Eleven times take 44 seconds, so more than one whole span of 30 seconds is in the test.
+  await expect.poll(() => lines.filter((l) => l === 'shown .html-moved').length, { timeout: 60_000 }).toBeGreaterThanOrEqual(11);
+  expect(lines).not.toContain('shown .html-stopped');
+});
+
+/** The card says on the console that a click arrived in it, since a test that asks the page would activate it. */
+const CLICKED = `${CARD}<p id=text>Read me.</p><script>addEventListener('click', function () { console.log('card click'); });</script>`;
+for (const [what, where] of [['back and forth between the card and the page', 'both'], ['again and again in a card that took the focus once', 'card']] as const) {
+  test(`a person who clicks ${what} keeps the card`, async ({ page }) => {
+    test.setTimeout(75_000);
+    await sayWhenShown(page, '.html-stopped');
+    const lines = await openUntouched(page, `${CLICKED}<input id=own><script>setTimeout(function () { document.getElementById('own').focus(); }, 8000);</script>`);
+    const inCard = await centre(page.frameLocator('iframe.html-card').locator('#text'));
+    const onPage = await centre(page.locator('.focus-card .card-title'));
+    await expect.poll(() => lines.includes('card focus own'), { timeout: 15_000 }).toBe(true);
+    // Twelve rounds in 24 seconds, which is more than the limit and less than its time.
+    for (let i = 0; i < 12; i++) {
+      if (where === 'both') await page.mouse.click(onPage.x, onPage.y);
+      await page.waitForTimeout(1_000);
+      await page.mouse.click(inCard.x, inCard.y);
+      await page.waitForTimeout(1_000);
+    }
+    expect(lines.filter((l) => l === 'card click').length).toBe(12);
+    expect(lines).not.toContain('shown .html-stopped');
+  });
+}
 
 test('the comment box keeps the person\'s keys when a card revised while they rest there moves the focus', async ({ page }) => {
   await sayWhenShown(page, '.html-stopped');
