@@ -2185,8 +2185,9 @@ export class Inbox {
     });
   }
 
-  /** Post a card whose attachments include data: URLs. The bytes go to the blob store first,
-   * then the card commits in one synchronous step, and the files it replaced are deleted. */
+  /** Post a card. The bytes of each data: URL among its attachments go to the blob store first, then the card commits in
+   * one synchronous step. A post that gives a list of attachments replaces the card's, and the stored files that the new
+   * list leaves out are deleted after the commit. */
   async postCardWithFiles(caller: Caller, input: NewCard): Promise<Card> {
     if (!input || typeof input !== 'object') throw new InboxError(400, 'card must be an object');
     // Hold the room this card will take from before the first await, so a post that arrives in between counts it as
@@ -2217,10 +2218,13 @@ export class Inbox {
     if (before) requireOwn(caller, before);
     if (files.some((f) => !f || typeof f !== 'object')) throw new InboxError(400, 'each attachment must be an object with src');
     // An attachment given by address whose name says no type takes one from the address, or keeps the one the card
-    // already had for that address, before the card commits. A post of addresses alone stops here, with the types it
-    // learned and no bytes to store.
+    // already had for that address, before the card commits. A list without a data: URL has no bytes to store.
     const given = await this.typesFromAddresses(files, before);
-    if (!given.some((f) => /^data:/.test(String(f?.src ?? '')))) return this.postCard(caller, { ...input, attachments: given }, undefined, checked, prepared, { client: true });
+    if (!given.some((f) => /^data:/.test(String(f?.src ?? '')))) {
+      const { card, dropped } = this.replaceAttachments(caller, { ...input, id, attachments: given }, undefined, checked, prepared);
+      await this.deleteFiles(dropped);
+      return card;
+    }
     const statedOnData = given.findIndex((f) => f.type !== undefined && /^data:/.test(String(f?.src ?? '')));
     if (statedOnData >= 0) throw new InboxError(400, `attachment ${index(statedOnData)}: a data: URL states its own type: leave type out`);
     const decoded = given.map((f, i) => (/^data:/.test(String(f?.src ?? '')) ? decodeDataUrl(i, f) : undefined));
@@ -2251,19 +2255,29 @@ export class Inbox {
       throw failed.reason;
     }
     const resolved = settled.map((r) => (r as PromiseFulfilledResult<NewAttachment>).value);
-    let card: Card;
-    let prior: Card | undefined;
+    let done: { card: Card; dropped: string[] };
     try {
-      // Read the card again right before the commit, with no await between: another update may have landed meanwhile.
-      prior = this.store.get<Card>('cards', id);
-      card = this.postCard(caller, { ...input, id, attachments: resolved }, new Set(stored.map((f) => f.id ?? '')), checked, prepared, { client: true });
+      done = this.replaceAttachments(caller, { ...input, id, attachments: resolved }, new Set(stored.map((f) => f.id ?? '')), checked, prepared);
     } catch (e) {
       await refund();
       throw e;
     }
+    await this.deleteFiles(done.dropped);
+    return done.card;
+  }
+
+  /** Commit a post that gives its attachments, and name the stored files the card listed until now and lists no longer.
+   * It reads the card right before the commit, with no await between, because another update may have landed since the
+   * post began. The caller deletes the files after this returns, so a refused post deletes none. */
+  private replaceAttachments(caller: Caller, input: NewCard & { id: string }, uploaded: Set<string> | undefined, checked: CheckedDiagrams, prepared: Map<Capability, unknown>): { card: Card; dropped: string[] } {
+    const prior = this.store.get<Card>('cards', input.id);
+    const card = this.postCard(caller, input, uploaded, checked, prepared, { client: true });
     const kept = new Set(card.attachments?.map((f) => f.id));
-    await Promise.all((prior?.attachments ?? []).filter((f) => f.id && !kept.has(f.id)).map((f) => this.blobs.delete(f.id ?? '')));
-    return card;
+    return { card, dropped: (prior?.attachments ?? []).flatMap((f) => (f.id && !kept.has(f.id) ? [f.id] : [])) };
+  }
+
+  private async deleteFiles(ids: string[]): Promise<void> {
+    await Promise.all(ids.map((id) => this.blobs.delete(id)));
   }
 
   /** Whether the inbox keeps more than its storage limit, counting the room each post holds until it commits. A full

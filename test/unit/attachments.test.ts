@@ -14,7 +14,7 @@ const NOT_ITS_FILE = 'attachment 1: ref must name a file this card already has';
 const NOT_AN_ID = 'id must be 1 to 80 letters, digits, dots, colons, dashes or underscores';
 
 /** An inbox with the keys its file store holds, and a post of card c1 through the route's path. */
-function setup() {
+function setup(probeFetch?: typeof fetch) {
   const blobs = new MemoryBlobs();
   const keys = new Set<string>();
   const put = blobs.put.bind(blobs);
@@ -22,7 +22,7 @@ function setup() {
   let puts = 0;
   blobs.put = async (key, bytes, type) => { puts++; keys.add(key); return put(key, bytes, type); };
   blobs.delete = async (key) => { keys.delete(key); return remove(key); };
-  const inbox = new Inbox(new MemoryStorage(), () => 1_000, blobs);
+  const inbox = new Inbox(new MemoryStorage(), () => 1_000, blobs, probeFetch ? { probeFetch } : {});
   const post = (attachments: unknown, card: Partial<NewCard> = {}, caller = agent) =>
     inbox.postCardWithFiles(caller, { id: 'c1', agent: 's1', title: 'q', attachments: attachments as NewAttachment[], ...card });
   return { inbox, keys, post, puts: () => puts };
@@ -151,6 +151,90 @@ describe('the attachments a card would store, read before it is sent', () => {
   it('take the type of their name when the stored type says nothing', () => {
     assert.deepEqual(namedAttachments([{ name: 'a.PNG', type: 'application/octet-stream' }, { name: 'b.png', type: 'text/plain' }, { name: 'c.zip' }]),
       [{ name: 'a.PNG', type: 'image/png' }, { name: 'b.png', type: 'text/plain' }, { name: 'c.zip', type: 'application/octet-stream' }]);
+  });
+});
+
+describe('the stored files of a card whose attachments are replaced', () => {
+  const two = [text('one', 'one.txt'), text('two', 'two.txt')];
+  const ids = (card: { attachments?: { id?: string }[] }): string[] => (card.attachments ?? []).flatMap((f) => f.id ?? []);
+  const address = { src: 'https://example.com/a.png' };
+
+  it('are deleted by an empty list', async () => {
+    const { keys, post } = setup();
+    await post(two);
+    await post([]);
+    assert.deepEqual([...keys], []);
+  });
+
+  it('are deleted by a list of addresses alone', async () => {
+    const { keys, post } = setup();
+    await post(two);
+    await post([address]);
+    assert.deepEqual([...keys], []);
+  });
+
+  it('are deleted when the new list leaves them out, and kept when a ref in it names them', async () => {
+    const { inbox, keys, post } = setup();
+    const [one, last] = (await post(two)).attachments!;
+    await post([address, { src: '', ref: last }]);
+    assert.deepEqual([...keys], [last!.id], `${one!.id} should be gone`);
+    assert.deepEqual(ids(inbox.getCard('c1')), [last!.id]);
+  });
+
+  it('are deleted by a list with a new file in it, but for the ones a ref names', async () => {
+    const { inbox, keys, post } = setup();
+    const kept = (await post(two)).attachments![0]!;
+    await post([{ src: '', ref: kept }, text('three')]);
+    assert.equal(keys.size, 2);
+    assert.deepEqual([...keys].sort(), ids(inbox.getCard('c1')).sort());
+    assert.ok(keys.has(kept.id!));
+  });
+
+  it('stay when the post names no attachments, and when a patch edits the card', async () => {
+    const { inbox, keys, post } = setup();
+    const before = ids(await post(two, { text: 'old' }));
+    await post(undefined, { text: 'old' });
+    inbox.patchCard(agent, 'c1', [{ old: 'old', new: 'new' }]);
+    await inbox.patchCardChecked(agent, 'c1', [{ old: 'new', new: 'newer' }]);
+    assert.deepEqual([...keys], before);
+  });
+
+  it('stay when the inbox refuses the post', async () => {
+    const { inbox, keys, post } = setup();
+    const before = ids(await post(two));
+    await assert.rejects(post([], { tags: { topic: 'x'.repeat(65) } }), InboxError);
+    await assert.rejects(post([], { title: ' ' }), /title/);
+    await assert.rejects(post([address], {}, other), /another client owns this card/);
+    await inbox.answer('c1', {});
+    await assert.rejects(post([]), (e: unknown) => e instanceof InboxError && e.status === 409);
+    assert.deepEqual([...keys], before);
+  });
+
+  it('are deleted when another post adds them while a list of addresses waits for a type', async () => {
+    let answer = (_: Response): void => {};
+    let asked = (): void => {};
+    const waiting = new Promise<void>((resolve) => { asked = resolve; });
+    const { inbox, keys, post } = setup(() => { asked(); return new Promise<Response>((resolve) => { answer = resolve; }); });
+    await post(two);
+    const slow = post([{ src: 'https://example.com/asset' }]);
+    await waiting;
+    await post([text('three')]);
+    assert.equal(keys.size, 1);
+    answer(new Response(null, { headers: { 'content-type': 'image/png' } }));
+    await slow;
+    assert.deepEqual(inbox.getCard('c1').attachments?.map((f) => [f.url, f.type]), [['https://example.com/asset', 'image/png']]);
+    assert.deepEqual([...keys], []);
+  });
+
+  it('are the ones the card lists after posts that land at the same time', async () => {
+    const { inbox, keys, post } = setup();
+    const [one, last] = (await post(two)).attachments!;
+    const lists = [[{ src: '', ref: one }], [{ src: '', ref: one }, text('new')], [{ src: '', ref: one }, address], [{ src: '', ref: one }, { src: '', ref: last }], [text('newer'), { src: '', ref: one }]];
+    for (let turn = 0; turn < lists.length; turn++) {
+      await Promise.allSettled([...lists.slice(turn), ...lists.slice(0, turn)].map((list) => post(list)));
+      assert.ok(keys.has(one!.id!), `turn ${turn}`);
+      assert.deepEqual([...keys].sort(), ids(inbox.getCard('c1')).sort(), `turn ${turn}`);
+    }
   });
 });
 
