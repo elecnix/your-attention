@@ -65,6 +65,7 @@ export function useFrameFocus({ frameRef, card, drawn, lastGesture, activationMs
   const halted = stopped === card.version;
   const mounted = drawn && !halted && !away;
   const watch = React.useRef(null);
+  const guardFrame = React.useRef(null);
   watch.current = { lastGesture, onReturn, onMoved, version: card.version };
   React.useEffect(() => {
     let tabAt = -Infinity;
@@ -84,6 +85,7 @@ export function useFrameFocus({ frameRef, card, drawn, lastGesture, activationMs
       if (ends !== null) { clearTimeout(ends); timers.delete(ends); ends = null; }
       if (left > 0) ends = later(() => { ends = null; guard(); }, left);
     };
+    guardFrame.current = guard;
     let backs = [];
     const stop = () => {
       inside = false;
@@ -191,8 +193,12 @@ export function useFrameFocus({ frameRef, card, drawn, lastGesture, activationMs
     guard();
     return () => { for (const [type, fn] of Object.entries(on)) window.removeEventListener(type, fn, { capture: true }); timers.forEach(clearTimeout); };
   }, [card.id]);
-  // A frame that comes back starts inert when a field has the focus.
-  React.useLayoutEffect(() => { if (mounted && frameRef.current) frameRef.current.inert = kept.current; }, [mounted, card.version]);
+  // A frame that comes back, or that a revision changes, starts inert when the person's last key or click may still count.
+  // Once they have rested, it doesn't, so their first tap in it counts.
+  React.useLayoutEffect(() => {
+    if (!mounted || !frameRef.current) return;
+    if (guardFrame.current) guardFrame.current(); else frameRef.current.inert = kept.current;
+  }, [mounted, card.version]);
   // The page takes the keyboard back for the field the person was in, or for the group beside Show the page again.
   React.useLayoutEffect(() => {
     if (!halted) return;
