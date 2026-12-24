@@ -454,6 +454,31 @@ function BodyCheck({ body, onParsed }) {
   return h('div', { hidden: true, 'data-body-check': '' }, h(Renderer, { response: body, library: parseOnlyLibrary(), onParseResult: (p) => p && p.meta && onParsed(p) }));
 }
 
+/** Draws what `draw` returns. What it computes then runs inside the boundary above it, which App's own render is not. */
+export const Drawn = ({ draw }) => draw();
+
+/** Keeps a card the page cannot draw from taking the queue, the bar and every other card with it. The line that stands in
+ * its place still dismisses it, and `line` replaces the whole stand-in where the card is only part of another's pane.
+ * Opening another card, or a new version of this one, draws again. Nothing goes to the card's agent: the fault may be the
+ * page's own, and a report would take a live question from the person. */
+export class CardBoundary extends React.Component {
+  state = { at: null, failed: false };
+  static getDerivedStateFromProps({ card }, state) {
+    const at = `${card.id}:${card.version}`;
+    return state.at === at ? null : { at, failed: false };
+  }
+  static getDerivedStateFromError() { return { failed: true }; }
+  render() {
+    const { card, line, onDismiss, children } = this.props;
+    if (!this.state.failed) return children;
+    if (line) return h('div', { className: 'note warn' }, line);
+    return h('div', { className: 'focus-card', 'data-card': card.id },
+      h('h2', { className: 'card-title' }, typeof card.title === 'string' ? card.title : ''),
+      h('div', { className: 'note warn', role: 'alert' }, 'The page couldn\'t draw this card.'),
+      !card.closed && h('button', { type: 'button', className: 'btn', onClick: onDismiss }, 'Dismiss'));
+  }
+}
+
 // One rendered card. Its initial state is read once, so later renders keep what you typed.
 // A body may not draw whole: one stored before your own inbox checked bodies, for which the inbox sends `bodyFallback`,
 // or one the hosted inbox took unchecked. For that one the page finds the faults itself, draws the same fallback, and
@@ -1916,7 +1941,7 @@ export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, onForward
   // so a screen reader says it again.
   const [moved, setMoved] = React.useState(0);
   const place = React.useRef(null);
-  const { halted, onApprove, away, showAgain } = useFrameFocus({ frameRef: ref, card, drawn: fontStyle !== null && (always || once === card.id), lastGesture: () => pageGestureAt, activationMs: ACTIVATION_MS, placeRef: place, onReturn: () => setRefused(true), onMoved: (back) => setMoved((n) => (back ? n + 1 : 0)) });
+  const { halted, often, onApprove, away, showAgain } = useFrameFocus({ frameRef: ref, card, drawn: fontStyle !== null && (always || once === card.id), lastGesture: () => pageGestureAt, activationMs: ACTIVATION_MS, placeRef: place, onReturn: () => setRefused(true), onMoved: (back) => setMoved((n) => (back ? n + 1 : 0)) });
   // The form as the card last reported it, for a frame the page put away and for the one that follows it.
   const form = React.useRef(null);
   const formAtLoad = React.useRef(undefined);
@@ -2014,7 +2039,9 @@ export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, onForward
     // The new tab leaves the sandbox, so the linked page works as it does anywhere. It opens without a reference back to this page.
     // Tab does not stop on this group. It takes the focus when the button that brings the page back goes away.
     h(HtmlRemarks, { key: 'remarks', card, frameRef: ref, nonce, shown: fontStyle !== null && !halted && !away, ...remarks }, h('div', { ref: place, className: 'html-page', role: 'group', 'aria-label': 'The card\'s page', tabIndex: -1 },
-    halted && h('div', { className: 'note warn html-stopped', role: 'alert' }, 'The keyboard moved into this page without a click or the Tab key, so the inbox stopped it. What you typed is still here. To use the page, show it again and press Tab.',
+    halted && h('div', { className: 'note warn html-stopped', role: 'alert' },
+      often ? 'This card kept taking the keyboard, so the inbox hid it.' : 'The keyboard moved into this page without a click or the Tab key, so the inbox stopped it.',
+      ' What you typed is still here. To use the page, show it again and press Tab.',
       onApprove && h('span', null, ' The focus went back to Approve, so check it before you send.'),
       h('button', { type: 'button', className: 'btn', onClick: () => { showAgain(); place.current.focus({ preventScroll: true }); } }, 'Show the page again')),
     away && !halted && h('div', { className: 'note html-away', style: height ? { height: `calc(${height}px + 2px)` } : undefined }, 'The card\'s page is away while you type here, and comes back when you leave this field.'),
