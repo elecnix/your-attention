@@ -52,6 +52,9 @@ const BIG_BODY = (() => {
 /** A card as large as the inbox takes. */
 const maxCard = (id: string) => ({ id, agent: 'budget', title: `Card ${id}`, text: 'Pick one.\n\n```mermaid\nflowchart TD\n  A --> B\n```', body: BIG_BODY });
 
+/** The tag keys and values of the tagged cases are this long, past the 64 characters an inbox starts with. */
+const TAG_CHARS = 100;
+
 type Run = { prepare?: () => Promise<void>; run: () => Promise<Response> };
 type Path = { name: string; setup: () => Promise<Run> };
 
@@ -89,12 +92,13 @@ const PATHS: Path[] = [
   } },
   { name: `GET /v1/state, ${HOSTED_SHOWN_CARDS} cards, the most it shows, each with the largest summary`, setup: async () => {
     const h = await hosted();
+    h.inbox.setSettings({ maxTagChars: TAG_CHARS });
     const long = (n: number, i: number) => `${i} ${'w'.repeat(n)}`.slice(0, n);
     for (let i = 0; i < HOSTED_SHOWN_CARDS; i++) {
       const links = Array.from({ length: 20 }, (_, j) => `[[${long(78, i * 20 + j)}]]`).join(' ');
       h.inbox.postCard({ token: 'budget', role: 'agent' }, {
         id: `m${i}`, agent: `a${i % 50}`, title: long(300, i), text: `${links} ${'x'.repeat(4000)}`, status: long(200, i), from: long(80, i),
-        tags: Object.fromEntries(Array.from({ length: 10 }, (_, j) => [long(100, j), long(100, i)])), origin: { name: long(200, i), harness: 'claude-code' },
+        tags: Object.fromEntries(Array.from({ length: 10 }, (_, j) => [long(TAG_CHARS, j), long(TAG_CHARS, i)])), origin: { name: long(200, i), harness: 'claude-code' },
         options: [{ id: 'y', label: 'Yes' }, { id: 'n', label: 'No' }],
       });
     }
@@ -102,14 +106,16 @@ const PATHS: Path[] = [
   } },
   { name: `GET /v1/guidance, ${HOSTED_SHOWN_CARDS} tagged cards and ${PURGE_BATCH} cleared inside the window, the most it counts`, setup: async () => {
     const h = await hosted();
+    h.inbox.setSettings({ maxTagChars: TAG_CHARS });
     const long = (n: number, i: number) => `${i} ${'w'.repeat(n)}`.slice(0, n);
-    const tags = (i: number) => Object.fromEntries(Array.from({ length: 10 }, (_, j) => [long(100, j), long(100, i)]));
-    for (let i = 0; i < HOSTED_SHOWN_CARDS; i++) h.inbox.postCard({ token: 'budget', role: 'agent' }, { id: `m${i}`, agent: 'budget', title: `Card ${i}`, tags: tags(i) });
+    const tags = (i: number) => Object.fromEntries(Array.from({ length: 10 }, (_, j) => [long(TAG_CHARS, j), long(TAG_CHARS, i)]));
+    // The cleared cards come first: posted after the others, they would be past the most cards the inbox shows.
     for (let i = 0; i < PURGE_BATCH; i++) {
       h.inbox.postCard({ token: 'budget', role: 'agent' }, { id: `c${i}`, agent: 'budget', title: `Card ${i}`, tags: tags(i) });
       await h.inbox.answer(`c${i}`, {});
       h.inbox.archive({ token: 'owner', role: 'owner' });
     }
+    for (let i = 0; i < HOSTED_SHOWN_CARDS; i++) h.inbox.postCard({ token: 'budget', role: 'agent' }, { id: `m${i}`, agent: 'budget', title: `Card ${i}`, tags: tags(i) });
     return { run: () => h.call('GET', '/v1/guidance', h.owner) };
   } },
   { name: 'GET /v1/cards/<id>, a card at the 256 KB limit', setup: async () => {
@@ -169,7 +175,7 @@ async function cpu(run: () => Promise<Response>): Promise<number> {
 
 /** One path in this process: the first request, then the median of the warm ones. */
 async function measure(path: Path): Promise<{ first: number; median: number }> {
-  const { prepare, run } = await path.setup();
+  const { prepare, run } = await path.setup().catch((e: unknown) => { throw new Error(`the setup failed: ${e instanceof Error ? e.message : String(e)}`); });
   const once = async () => { await prepare?.(); return cpu(run); };
   const first = await once();
   const warm: number[] = [];
@@ -179,14 +185,15 @@ async function measure(path: Path): Promise<{ first: number; median: number }> {
 }
 
 if (process.argv[2] !== undefined) {
-  const result = await measure(PATHS[Number(process.argv[2])]!);
+  // The reason goes on a line of its own, so the parent can put it beside the case's name.
+  const result = await measure(PATHS[Number(process.argv[2])]!).catch((e: unknown) => { process.stderr.write(`${e instanceof Error ? e.message : String(e)}\n`); process.exit(1); });
   process.stdout.write(JSON.stringify(result));
 } else {
   let over = false;
   console.log(`CPU time per request, budget ${BUDGET_MS} ms (Workers Free plan). First request in a fresh process, then the warm median of ${RUNS}.`);
   for (const [i, path] of PATHS.entries()) {
     const child = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', import.meta.filename, String(i)], { encoding: 'utf8' });
-    if (child.status !== 0) { console.log(`${path.name}: failed\n${child.stderr}`); over = true; continue; }
+    if (child.status !== 0) { console.log(`${path.name}: failed: ${child.stderr?.trim() || child.error?.message || `the process ended with ${child.signal ?? child.status}`}`); over = true; continue; }
     const { first, median } = JSON.parse(child.stdout) as { first: number; median: number };
     const fits = median <= BUDGET_MS;
     over ||= !fits;
