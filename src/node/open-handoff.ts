@@ -218,8 +218,10 @@ export async function handOff(target: string, open: (address: string, failed: ()
         }
         // Another request may have been answered while the check ran.
         if (!wanted()) return answer(res, 404, {});
+        // Behind an earlier answer on its connection, which closes it, a redirect is never written, and Node 22 never
+        // closes that response either. So the address stays, and the wait goes on.
+        if (!res.socket) return;
         sent = true;
-        // A response closes even when it was never written, behind an earlier one on its connection.
         res.once('close', () => finish(res.writableFinished ? 'sent' : 'unfetched'));
         answer(res, 302, { location });
       })();

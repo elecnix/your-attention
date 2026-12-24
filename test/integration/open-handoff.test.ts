@@ -112,7 +112,7 @@ describe('the address open gives the browser', () => {
 
   // A redirect queued behind an earlier answer on the same connection never goes out, although its response closes.
   it('does not say sent when the redirect was queued and never written', async () => {
-    const { address, handed } = await started({ owns: yes, waitMs: 5_000 });
+    const { address, handed } = await started({ owns: yes, waitMs: 500 });
     const { port, pathname, host } = new URL(address);
     const socket = net.connect(Number(port), '127.0.0.1');
     let reply = '';
