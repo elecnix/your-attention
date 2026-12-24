@@ -21,7 +21,6 @@ const wholeQuote = (r) => (r.quoteEnd ? `${r.quote}\n[… ${r.omitted.toLocaleSt
 export function HtmlRemarks({ card, frameRef, nonce, shown, enabled, resetAt = 0, sent = NONE, children }) {
   const read = () => readRemarks(card.id).filter(isOnHtml);
   const [list, setList] = React.useState(read);
-  React.useEffect(() => { setList(read()); }, [card.id, resetAt]);
   const [quote, setQuote] = React.useState('');
   // The open form: the quote as it read at the click, or the remark of the list it changes, as `edit`.
   const [draft, setDraft] = React.useState(null);
@@ -29,17 +28,26 @@ export function HtmlRemarks({ card, frameRef, nonce, shown, enabled, resetAt = 0
   const editing = draft?.edit;
   const holds = !!draft && (editing !== undefined ? text.trim() !== list[editing]?.text : !!text.trim());
 
-  // While the form is open the page takes no selection, so nothing the card does changes the quote.
   const open = enabled && !!draft;
+  // An answer takes the waiting remarks, also one sent from another tab. The words of an edit in progress then stay in the
+  // form, as a new comment on the same quote.
   React.useEffect(() => {
-    if (!enabled || open) return undefined;
+    const next = read();
+    setList(next);
+    if (editing !== undefined && !next[editing]) setDraft(holds ? { anchor: draft.anchor, text } : null);
+  }, [card.id, resetAt]);
+
+  // The button quotes the selection as it is now. The open form has its own copy from the click, so nothing the card does
+  // changes the words the person comments on.
+  React.useEffect(() => {
+    if (!enabled) return undefined;
     const listen = (e) => {
       const said = readSelection(e, frameRef.current?.contentWindow, nonce);
       if (said !== undefined) setQuote(said);
     };
     window.addEventListener('message', listen);
     return () => window.removeEventListener('message', listen);
-  }, [enabled, open, nonce, frameRef]);
+  }, [enabled, nonce, frameRef]);
   // Another copy of the card, or none, has nothing selected. A load of the frame starts one too, as a change of theme does.
   React.useEffect(() => { setQuote(''); }, [nonce, shown]);
   const edge = React.useRef(null);

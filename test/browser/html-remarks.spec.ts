@@ -227,6 +227,42 @@ test('the quote freezes at the click, and a saved remark survives a card that re
   await expect.poll(async () => (await comments(card.id))?.map((c) => [c.quote, c.text])).toEqual([['Start with three regions on Monday.', 'Yes to this.']]);
 });
 
+test('after Cancel the button quotes the words selected last, also the ones selected beside the open form', async ({ page }) => {
+  await htmlCard(page, PAGE);
+  await select(page, '#a');
+  await open(page).click();
+  // Past the five seconds that a click in the page keeps the frame inert, a drag in the frame selects other words.
+  await page.waitForTimeout(5_500);
+  const words = (await frameOf(page).locator('#b').boundingBox())!;
+  await page.mouse.move(words.x + 1, words.y + words.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(words.x + words.width - 2, words.y + words.height / 2, { steps: 5 });
+  await page.mouse.up();
+  await expect.poll(() => frameOf(page).locator('body').evaluate(() => String(getSelection()))).toBe('Then add the other nine.');
+  await page.waitForTimeout(500);
+  await expect(form(page).locator('.anchor-quote')).toHaveText('Start with three regions on Monday.');
+  await form(page).getByRole('button', { name: 'Cancel' }).click();
+  await open(page).click();
+  await expect(form(page).locator('.anchor-quote')).toHaveText('Then add the other nine.');
+});
+
+test('an edit in progress stays as a new comment when another tab sends the answer', async ({ page }) => {
+  const card = await htmlCard(page, PAGE);
+  await remark(page, '#a', 'First.');
+  await page.getByRole('button', { name: 'Edit the comment on "Start with three regions on Monday."' }).click();
+  await list(page).getByRole('textbox').fill('First, changed.');
+  const other = await page.context().newPage();
+  await inbox.openCard(other, card.title);
+  await expect(other.locator('.html-remarks .anchor-item')).toHaveCount(1);
+  await other.getByRole('button', { name: 'Send answer' }).click();
+  await expect.poll(async () => (await comments(card.id))?.map((c) => c.text)).toEqual(['First.']);
+  await expect(form(page).getByRole('textbox')).toHaveValue('First, changed.');
+  await form(page).getByRole('button', { name: 'Add comment' }).click();
+  await expect(list(page).filter({ hasText: 'First, changed.' })).toHaveCount(1);
+  await select(page, '#b');
+  await expect(open(page)).toBeEnabled();
+});
+
 test('the same words in the card text never stand in for the words in the frame', async ({ page }) => {
   await htmlCard(page, '<p id="a">Read the plan below.</p>');
   await remark(page, '#a', 'The one in the page.');
