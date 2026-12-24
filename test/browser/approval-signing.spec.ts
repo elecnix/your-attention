@@ -7,7 +7,7 @@ import { deliverer, parseTypeFrame } from '../../src/core/delivery.ts';
 import { newSealKeys } from '../../src/core/sealed.ts';
 import { spawnerSocket } from '../../src/core/spawners.ts';
 import { memoryJournal, type TypeOutcome } from '../../src/core/typing.ts';
-import { startInbox, type TestInbox } from './inbox.ts';
+import { htmlCardFrame, startInbox, type TestInbox } from './inbox.ts';
 import { enrolPasskey } from './passkey-page.ts';
 
 const ASKED = 'I authorize this session to push every branch.';
@@ -60,6 +60,16 @@ const approveAndSend = async (page: Page) => {
   await page.getByRole('button', { name: 'Send answer' }).click();
 };
 const result = async () => (await inbox.detail('far')).answer?.approvalResults?.[0];
+/** Count the passkey prompts the page opens from now on. The virtual authenticator answers each one. */
+const countPrompts = async (page: Page) => {
+  await page.evaluate(() => {
+    const w = window as unknown as { prompts: number };
+    const get = navigator.credentials.get.bind(navigator.credentials);
+    w.prompts = 0;
+    navigator.credentials.get = (o) => { w.prompts++; return get(o); };
+  });
+  return () => page.evaluate(() => (window as unknown as { prompts: number }).prompts);
+};
 
 test('the passkey signs the sentence, the carrier types it, and both digests are the same', async ({ page }) => {
   await withCarrier(page);
@@ -139,4 +149,58 @@ test('a cancelled passkey sends nothing, and the card stays with the edit', asyn
   await expect(page.getByRole('alert')).toContainText('the passkey was cancelled or timed out');
   await expect(row(page).getByRole('textbox')).toHaveValue(EDITED);
   expect((await inbox.detail('far')).answer).toBeUndefined();
+});
+
+test("an answer from an HTML card's own page sends no approval and opens no passkey prompt, and the page's Send answer does both", async ({ page }) => {
+  await inbox.server.inbox.setSettings({ allowHtml: true });
+  await withCarrier(page);
+  const prompts = await countPrompts(page);
+  const html = "<button id=b onclick=\"yourAttention.answer({approval_0:true},'')\">Approve</button>";
+  const postHtml = (id: string, title: string) => inbox.agent.post({ id, agent: `s-${id}`, title, html, priority: 'now', origin: { harness: 'claude', session: id, host: 'far-box' }, approvals: [{ pane: PANE, text: ASKED }] });
+  await postHtml('frame', 'Push from the frame?');
+  await postHtml('form', 'Push from the page?');
+  const approve = async (title: string) => {
+    await page.locator('.q', { hasText: title }).click();
+    const frame = await htmlCardFrame(page);
+    await row(page).getByRole('button', { name: 'Approve' }).click();
+    return frame;
+  };
+  await approve('Push from the frame?');
+  // The page reads the toggles for a frame's answer as the card opens, so the card opens again with its approval on.
+  await approve('Push from the page?');
+  await page.locator('.q', { hasText: 'Push from the frame?' }).click();
+  const frame = await htmlCardFrame(page);
+  await expect(row(page).getByRole('button', { name: 'Approved' })).toHaveAttribute('aria-pressed', 'true');
+  // The page's own click must run out, so the click in the frame is the only gesture that counts.
+  await page.waitForTimeout(5_500);
+  await frame.locator('#b').click();
+  await expect.poll(async () => (await inbox.detail('frame')).answer?.values, { timeout: 15_000 }).toEqual({ approval_0: false });
+  expect(await prompts()).toBe(0);
+  expect((await inbox.detail('frame')).answer?.approvalResults?.filter(Boolean) ?? []).toEqual([]);
+  expect(typed).toEqual([]);
+  await page.locator('.q', { hasText: 'Push from the page?' }).click();
+  await htmlCardFrame(page);
+  await page.locator('.html-answer').getByRole('button', { name: 'Send answer' }).click();
+  await expect.poll(() => typed).toEqual([[PANE, ASKED]]);
+  expect(await prompts()).toBe(1);
+});
+
+test('after a patch of the pull requests, approving again asks for no passkey and types nothing again', async ({ page }) => {
+  await withCarrier(page);
+  const prompts = await countPrompts(page);
+  await post();
+  await openCard(page);
+  await approveAndSend(page);
+  await expect.poll(async () => (await result())?.typedDigest).toBeTruthy();
+  expect(await prompts()).toBe(1);
+  await inbox.agent.patch('far', [], undefined, { owner: 'elecnix', repo: 'your-attention', number: 1 });
+  await expect.poll(async () => (await inbox.detail('far')).card.version).toBe(2);
+  await openCard(page);
+  await expect(page.locator('.focus-card')).toContainText('(to version 1, before the agent revised the card to version 2)');
+  await approveAndSend(page);
+  await expect.poll(async () => (await inbox.detail('far')).answer?.version).toBe(2);
+  expect(await prompts()).toBe(1);
+  expect(typed).toEqual([[PANE, ASKED]]);
+  const r = await result();
+  expect([r?.version, r?.typedDigest]).toEqual([2, r?.digest]);
 });
