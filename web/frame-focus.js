@@ -17,6 +17,13 @@ export const focusTaken = (cardId) => takes.get(cardId) || NEVER;
 /** Fields whose text acts or is a secret: a PIN, a password, a secret, a one-time code or its key, an approval sentence.
  * No card's frame is on the page while one of them has the focus. */
 const SENSITIVE = 'input[type=password], input[autocomplete=one-time-code], .codes-dialog input, .codes-dialog textarea, .approval-text';
+/** Where the focus goes when no element of the page may have it back: the group around the frame, or the dialog that is
+ * open over it, since a modal dialog makes the group inert. Enter and Space do nothing on either. */
+function safePlace(group) {
+  const dialog = [...document.querySelectorAll('dialog:modal')].at(-1);
+  if (dialog) dialog.tabIndex = -1;
+  return dialog || group;
+}
 /** What gets the focus back when the page stops a card: a field that the person types in, or the Approve toggle. The person
  * may be about to press Enter or Space for a button in the card. Any other button or link of the page, such as Send answer,
  * would act on that key, and so would a check box, a radio button or an input that submits its form. */
@@ -40,9 +47,10 @@ const AGAIN_MS = 1000;
  * lasts `activationMs`. `drawn` says whether the frame has what it needs to be on the page. `placeRef` is the group around
  * the frame, which gets the focus when the page stops the card and the element that had it must not. `onReturn` runs when
  * a click meant for the card only gave the focus back to the page. `onMoved` runs with true when the page takes the focus
- * back from a card that stays, and with false when the focus may be in the card or moves on to another element. The result says whether the page stopped
- * this version of the card, whether the focus then went back to an Approve toggle, and whether the page put the card away
- * while a sensitive field has the focus. Each card needs its own instance, which its `key` gives.
+ * back from a card that stays, and with false when the focus may be in the card or moves on to another element. The result
+ * says whether the page stopped this version of the card, whether the focus then went back to an Approve toggle, and
+ * whether the page put the card away while a sensitive field has the focus. Each card needs its own instance, which its
+ * `key` gives.
  */
 export function useFrameFocus({ frameRef, card, drawn, lastGesture, activationMs, placeRef, onReturn, onMoved }) {
   const [stopped, setStopped] = React.useState(null);
@@ -87,10 +95,10 @@ export function useFrameFocus({ frameRef, card, drawn, lastGesture, activationMs
       setStopped(watch.current.version);
     };
     const inFrame = () => !!frameRef.current && document.activeElement === frameRef.current;
-    // Whether the focus is on the group around the frame because the page moved it there. The person did not choose that
-    // place, so their keys don't belong to it.
-    let placed = false;
-    const keeps = (el) => !(placed && el === placeRef.current) && keepsKeys(el);
+    // The group or the dialog that has the focus because the page moved it there. The person did not choose that place, so
+    // their keys don't belong to it.
+    let placed = null;
+    const keeps = (el) => el !== placed && keepsKeys(el);
     // The card took a focus that no field had. The page takes it back, so a later click in the card is seen to arrive. The
     // group around the frame gets it, so the next Tab goes into the card.
     // One that takes it again and again would keep the page busy with that, so the page stops it.
@@ -99,7 +107,13 @@ export function useFrameFocus({ frameRef, card, drawn, lastGesture, activationMs
       backs = [...backs.filter((t) => now - t < AGAIN_MS), now];
       if (backs.length >= AGAIN) { stop(); return; }
       takes.set(card.id, { at: focusTaken(card.id).at, held: true });
-      later(() => { if (inFrame()) { frameRef.current.blur(); placed = true; placeRef.current?.focus({ preventScroll: true }); watch.current.onMoved(true); } }, 0);
+      later(() => { if (inFrame()) {
+        frameRef.current.blur();
+        placed = safePlace(placeRef.current);
+        placed?.focus({ preventScroll: true });
+        // The line about it says that Tab goes into the card, which is true from the group alone.
+        if (placed === placeRef.current) watch.current.onMoved(true);
+      } }, 0);
     };
     // The focus is back. A page that is active now may have become so by a key in the card, and one that is not had none.
     const release = () => {
@@ -144,7 +158,7 @@ export function useFrameFocus({ frameRef, card, drawn, lastGesture, activationMs
       return e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
     };
     const on = {
-      focusin: (e) => { if (e.target === frameRef.current) return; inside = false; tabAt = -Infinity; field.current = e.target; if (e.target !== placeRef.current) { placed = false; watch.current.onMoved(false); } kept.current = keeps(e.target); setAway(isSensitive(e.target)); guard(); },
+      focusin: (e) => { if (e.target === frameRef.current) return; inside = false; tabAt = -Infinity; field.current = e.target; if (e.target !== placed) { placed = null; watch.current.onMoved(false); } kept.current = keeps(e.target); setAway(isSensitive(e.target)); guard(); },
       // The focus moves on, or goes to nothing, which sends no focusin.
       focusout: () => { later(() => { if (!document.hasFocus()) return; kept.current = keeps(document.activeElement); if (!isSensitive(document.activeElement)) setAway(false); guard(); }, 0); },
       // A window that gets the focus back may still have it in the frame, and nothing arrived there then.
@@ -179,14 +193,11 @@ export function useFrameFocus({ frameRef, card, drawn, lastGesture, activationMs
   }, [card.id]);
   // A frame that comes back starts inert when a field has the focus.
   React.useLayoutEffect(() => { if (mounted && frameRef.current) frameRef.current.inert = kept.current; }, [mounted, card.version]);
-  // The page takes the keyboard back for the field the person was in, or for the group beside Show the page again. An open
-  // dialog makes that group inert, so the dialog itself gets the focus when the person was in one.
+  // The page takes the keyboard back for the field the person was in, or for the group beside Show the page again.
   React.useLayoutEffect(() => {
     if (!halted) return;
     const from = restore.current && field.current?.isConnected ? field.current : null;
-    const dialog = from?.closest('dialog[open]');
-    if (dialog) dialog.tabIndex = -1;
-    (from && takesFocusBack(from) ? from : dialog || placeRef.current)?.focus({ preventScroll: true });
+    (from && takesFocusBack(from) ? from : safePlace(placeRef.current))?.focus({ preventScroll: true });
   }, [halted]);
   return { halted, onApprove, away, showAgain: () => setStopped(null) };
 }

@@ -213,6 +213,15 @@ test('the focus stays in an open dialog, on no button of it, after the page stop
   await expect(dialog).toBeVisible();
 });
 
+test('the focus stays in a dialog that the person opened with the mouse when the page takes it back from a card', async ({ page }) => {
+  const lines = await openUntouched(page, `${CARD}<input id=own><script>setTimeout(function () { document.getElementById('own').focus(); }, 8000);</script>`);
+  await page.getByRole('button', { name: 'One-time codes' }).click();
+  await expect.poll(() => lines.includes('card focus own'), { timeout: 15_000 }).toBe(true);
+  await expect(page.locator('dialog.codes-dialog')).toBeFocused();
+  // Tab can't go into the card from here, so the page doesn't say that it does.
+  await expect(page.locator('.html-moved')).toHaveCount(0);
+});
+
 test('the group around the card gets the focus after the page stops a card that keeps moving it', async ({ page }) => {
   await sayWhenShown(page, '.html-stopped');
   const lines = await openUntouched(page, `${CARD}<input id=own><script>setTimeout(function () { setInterval(function () { window.focus(); document.getElementById('own').focus(); }, 5); }, 8000);</script>`);
