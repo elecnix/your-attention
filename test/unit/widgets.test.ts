@@ -80,14 +80,20 @@ describe('a patched card with widgets', () => {
   });
 });
 
+/** The version and the widget record of each card the card.created hook receives, in order. */
+function hookRecords(inbox: Inbox): { version: number; widgets: unknown; responses: unknown }[] {
+  const heard: ReturnType<typeof hookRecords> = [];
+  inbox.connectExtension({ token: 'tx', role: 'extension' }, { name: 'triage', hooks: ['card.created'] }, (e) => {
+    if (e.type === 'hook' && e.hook === 'card.created') heard.push({ version: e.card.version, widgets: e.card.widgets, responses: e.card.responses });
+  });
+  return heard;
+}
+
 describe('a patched card with widgets, as the card.created hook receives it', () => {
   it('carries the widgets its body placed, since triage reads that record to find them', () => {
     const inbox = new Inbox(new MemoryStorage());
     const agent = { token: 'ta', role: 'agent' as const };
-    const heard: { version: number; widgets: unknown }[] = [];
-    inbox.connectExtension({ token: 'tx', role: 'extension' }, { name: 'triage', hooks: ['card.created'] }, (e) => {
-      if (e.type === 'hook' && e.hook === 'card.created') heard.push({ version: e.card.version, widgets: e.card.widgets });
-    });
+    const heard = hookRecords(inbox);
     inbox.saveWidget('review-request', 'root = Card([head])\nhead = CardHeader({{message}}, "review")');
     inbox.postCard(agent, { id: 'r1', agent: 's1', title: 'Review', text: 'first text', body: 'root = Card([req])\nreq = widget review-request {"message": "Adds a dashboard."}' });
     inbox.patchCard(agent, 'r1', [{ old: 'first text', new: 'second text' }], 'text');
@@ -96,6 +102,37 @@ describe('a patched card with widgets, as the card.created hook receives it', ()
     assert.deepEqual(heard[0]?.widgets, record, 'the post names its widget');
     assert.deepEqual(heard[1]?.widgets, record, 'the patch keeps the record the hook receives, as it does the stored card');
     assert.deepEqual(inbox.getCard('r1').widgets, record);
+  });
+
+  it('keeps the widgets and responses of a card posted again with its stored body, in the hook and in the store', () => {
+    const inbox = new Inbox(new MemoryStorage());
+    const agent = { token: 'ta', role: 'agent' as const };
+    const heard = hookRecords(inbox);
+    inbox.saveWidget('review-request', 'root = Card([head])\nhead = CardHeader({{message}}, "review")', undefined, { response: 'Reviewed: {{message}}' });
+    inbox.postCard(agent, { id: 'r1', agent: 's1', title: 'Review', body: 'root = Card([req])\nreq = widget review-request {"message": "Adds a dashboard."}' });
+    const stored = inbox.getCard('r1');
+    inbox.postCard(agent, { id: 'r1', agent: 's1', title: 'Review, again', body: stored.body });
+    const record = {
+      widgets: [{ name: 'review-request', version: 1 }],
+      responses: [{ widget: 'review-request', version: 1, template: 'Reviewed: {{message}}', values: { message: 'Adds a dashboard.' } }],
+    };
+    assert.deepEqual(heard, [{ version: 1, ...record }, { version: 2, ...record }], 'the hook receives the record with the post and with the repost');
+    const { widgets, responses } = inbox.getCard('r1');
+    assert.deepEqual({ widgets, responses }, record, 'the stored card keeps it too');
+  });
+
+  it('records only what a new body places when a card is posted again, in the hook and in the store', () => {
+    const inbox = new Inbox(new MemoryStorage());
+    const agent = { token: 'ta', role: 'agent' as const };
+    const heard = hookRecords(inbox);
+    inbox.saveWidget('note', 'root = TextContent({{text}})', undefined, { response: 'Read: {{text}}' });
+    inbox.saveWidget('tag', 'root = Tag({{label}})');
+    inbox.postCard(agent, { id: 'r1', agent: 's1', title: 'Review', body: 'root = Card([n])\nn = widget note {"text": "Ready."}' });
+    inbox.postCard(agent, { id: 'r1', agent: 's1', title: 'Review', body: 'root = Card([t])\nt = widget tag {"label": "new"}' });
+    const record = { widgets: [{ name: 'tag', version: 1 }], responses: undefined };
+    assert.deepEqual(heard[1], { version: 2, ...record }, 'the hook hears of no widget the new body dropped');
+    const { widgets, responses } = inbox.getCard('r1');
+    assert.deepEqual({ widgets, responses }, record);
   });
 });
 

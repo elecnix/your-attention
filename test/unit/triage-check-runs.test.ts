@@ -173,15 +173,23 @@ describe('a check of the triage example that cannot run', () => {
     assert.equal((await checkCard(card, config(), quiet, soon({ run }))).verdict, 'return');
   });
 
-  it('gives up shortly before the deadline, so the findings of the other checks still count', async () => {
+  it('gives up shortly before the deadline, so the findings of the other checks still count', async (t) => {
+    // The test owns the clock, so a busy machine cannot make the deadline pass while the checks run.
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+    let stop: AbortSignal | undefined;
     const run = runner(undefined, {
-      vale: (_a, _i, _ms, signal) => new Promise((_, reject) => { signal?.addEventListener('abort', () => reject(new Error(String(signal.reason)))); }),
+      vale: (_a, _i, _ms, signal) => new Promise((_, reject) => { stop = signal; signal?.addEventListener('abort', () => reject(new Error(String(signal.reason)))); }),
       classifier: async () => ok({ verdict: 'MISSING_CONTEXT', rationale: 'No goal.', clarifyingQuestions: [] }),
     });
-    const deadline = Date.now() + 200;
-    const ruling = await checkCard(card, config(), quiet, soon({ run, deadline }));
+    const working = checkCard(card, config(), quiet, soon({ run, deadline: Date.now() + 10_000 }));
+    t.mock.timers.tick(5_000);
+    assert.equal(stop?.aborted, false, 'Vale still runs halfway to the deadline');
+    t.mock.timers.tick(4_999);
+    assert.equal(stop.aborted, true, 'Vale is told to stop before the deadline');
+    assert.match(String(stop.reason), /the deadline of the card is near/);
+    const ruling = await working;
     assert.equal(ruling.verdict, 'return');
-    assert.ok(Date.now() < deadline, 'the ruling is ready before the deadline');
+    assert.match(ruling.reason, /No goal\./);
   });
 
   it('is not one that is off or has nothing to check', async () => {
