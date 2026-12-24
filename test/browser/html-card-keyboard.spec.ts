@@ -257,6 +257,22 @@ test('the page hides a card that moves the focus three times a second and says w
   expect(lines.filter((l) => l === 'shown .html-stopped').length).toBe(1);
 });
 
+test('what the person typed in a card is there again after the page hid the card for taking the focus three times a second', async ({ page }) => {
+  test.setTimeout(60_000);
+  await sayWhenShown(page, '.html-stopped');
+  // The card starts six seconds after the focus leaves it, when the person's click on the page no longer counts.
+  const lines = await openUntouched(page, `${CARD}<input id=mine name=mine><input id=own><script>addEventListener('blur', function () { setTimeout(function () { setInterval(function () { document.getElementById('own').focus(); }, 330); }, 6000); }, { once: true });</script>`);
+  const mine = page.frameLocator('iframe.html-card').locator('#mine');
+  await mine.click();
+  await page.keyboard.type('the blue one');
+  await expect(mine).toHaveValue('the blue one');
+  await page.locator('.focus-card .card-title').click();
+  await expect.poll(() => lines.includes('shown .html-stopped'), { timeout: 25_000 }).toBe(true);
+  await expect(page.locator('iframe.html-card')).toHaveCount(0);
+  await page.getByRole('alert').filter({ hasText: HID }).getByRole('button', { name: 'Show the page again' }).click();
+  await expect(mine).toHaveValue('the blue one');
+});
+
 test('a card that moves the focus every four seconds stays', async ({ page }) => {
   test.setTimeout(75_000);
   for (const shown of ['.html-stopped', '.html-moved']) await sayWhenShown(page, shown);
