@@ -1299,7 +1299,7 @@ export function AgentMessageDialog({ agent, name, onClose, onSent }) {
       error && h('p', { className: 'note warn', role: 'alert' }, error),
       h('div', { className: 'agent-compose-actions' },
         h('button', { type: 'submit', className: 'btn primary', disabled: busy || (!draft && !pasted.length) }, busy ? 'Sending\u2026' : 'Send'),
-        h('button', { type: 'button', className: 'btn', onClick: () => ref.current?.close() }, 'Cancel'))));
+        h('button', { type: 'button', className: 'btn', onClick: () => { ref.current?.close(); onClose(); } }, 'Cancel'))));
 }
 
 /** One icon of the card's action group: its name is its tooltip and its label, as the focus toggle's is. */
@@ -1467,7 +1467,7 @@ export function ForwardDialog({ card, state, onClose, onForwarded, mode = 'forwa
     error && h('p', { className: 'note warn', role: 'alert' }, error),
     h('div', { className: 'qr-actions' },
       h('button', { type: 'button', className: 'btn primary', disabled: !picked || busy, onClick: send }, busy ? (handOver ? 'Handing over…' : 'Forwarding…') : (handOver ? 'Hand over' : 'Forward')),
-      h('button', { type: 'button', className: 'btn', onClick: () => ref.current?.close() }, 'Cancel')));
+      h('button', { type: 'button', className: 'btn', onClick: () => { ref.current?.close(); onClose(); } }, 'Cancel')));
 }
 
 /** The paper plane at the end of a pinned agent's name: a click opens the composer for that agent, so the person writes
@@ -2484,7 +2484,17 @@ export function BarDialog({ dialogRef, className, titleId, title, onClose, data,
     const box = dialogRef.current && dialogRef.current.getBoundingClientRect();
     return !!box && (e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom);
   };
-  return h('dialog', { ref: dialogRef, className, onClose, 'aria-labelledby': titleId, ...data,
+  // Escape closes a modal dialog at once, but its `close` event comes later. An Enter pressed in between, on the button
+  // that has the focus again, would find the dialog still open in the page's state and be lost. So Escape closes on
+  // `cancel`, before the browser does. `close` stays for a close that sends no `cancel`. A `cancel` that bubbles up from
+  // inside, such as from a file picker closed with no choice, is not the dialog's own.
+  const cancel = (e) => {
+    if (e.target !== e.currentTarget) return;
+    e.preventDefault();
+    e.currentTarget.close();
+    onClose();
+  };
+  return h('dialog', { ref: dialogRef, className, onClose, onCancel: cancel, 'aria-labelledby': titleId, ...data,
     onMouseDown: (e) => { if (dialogRef.current) dialogRef.current.dataset.pressOutside = outside(e) ? '1' : ''; },
     onClick: (e) => {
       // The press that ends here is spent whatever comes of it, so no later click inherits it.
