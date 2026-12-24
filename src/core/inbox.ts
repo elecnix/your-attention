@@ -1270,7 +1270,8 @@ export class Inbox {
       }
     } catch (e) {
       // The hook was never called, so the deadline ends the wait. The refused write may be the one that records the
-      // deadline, and writing the card again records it.
+      // deadline, and writing the card again records it. When the storage refuses that too, the card waits until the
+      // extension connects again or the agent posts it again.
       if (call && this.store.get<Card>('cards', id)?.version === card.version) {
         try { this.store.put('cards', id, call.card); } catch { /* The agent hears the first refusal. */ }
       }

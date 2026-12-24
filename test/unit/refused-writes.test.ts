@@ -168,6 +168,16 @@ describe('the undo of an upload', () => {
   });
 });
 
+describe('a refused post, when the storage also refuses to give its bytes back', () => {
+  it('keeps its own reason, and the bytes stay counted', async () => {
+    const s = setup();
+    let counted = 0;
+    s.refusing((what) => what === 'put meta uploaded-bytes' && ++counted === 2);
+    await assert.rejects(s.inbox.postCardWithFiles(agent, { id: 'c1', agent: 's1', title: ' ', attachments: [image()] }), /title is required/);
+    assert.deepEqual([counted, s.files.size, s.used()], [2, 0, K]);
+  });
+});
+
 describe('a post, when the storage refuses only the write that takes a deleted file off the list', () => {
   const takeOff = (what: string) => what === 'delete meta pending-file-deletes';
 
