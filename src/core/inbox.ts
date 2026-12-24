@@ -501,6 +501,20 @@ export const MAX_PINS = 20;
 /** Why an answer cannot go with a card to another agent: a field on it acts for the session that posted the card. */
 export const ANSWER_STAYS = 'Send this answer first: it holds a field only the agent that asked can use.';
 
+/** What a request settled before its commit, which the commit cannot look up without a wait. */
+export interface Prepared {
+  /** A patch keeps the widgets, responses and tags the card recorded. */
+  kind: RequestKind;
+  /** A client sent the post, so it may not revise a card the person already answered. */
+  client?: boolean;
+  /** What the check of each diagram found. The commit refuses a card with a diagram that is not among them. */
+  diagrams?: CheckedDiagrams | undefined;
+  /** What each capability looked up for the post. */
+  lookups?: ReadonlyMap<Capability, unknown>;
+  /** The files stored for this post, which it may refer to although the card does not list them yet. */
+  uploaded?: ReadonlySet<string>;
+}
+
 /** What an answer to a card is made of, as `POST /v1/cards/<id>/answer` takes it. */
 export type AnswerInput = { values?: Record<string, unknown>; comment?: string; comments?: AnchoredComment[]; delivery?: Delivery; version?: number; images?: (NewAttachment & { field?: string })[]; by?: Caller; revokeSecrets?: string[]; pairingKey?: unknown; sealed?: unknown };
 
@@ -1166,9 +1180,16 @@ export class Inbox {
 
   // ---- cards ----
 
-  /** `checked` holds what checkCard found for the card's diagrams. A card with a diagram it does not hold is refused.
-   * `opts.revise` marks a patch, which edits one field and keeps the tags the card already carries. */
-  postCard(caller: Caller, input: NewCard, storedFiles?: Set<string>, checked?: CheckedDiagrams, prepared?: Map<Capability, unknown>, opts: { revise?: boolean; client?: boolean } = {}): Card {
+  /** Make a card, or a new version of the one with its id, in one synchronous step. A caller with nothing to wait for,
+   * as the inbox is for its own cards, gives the card alone. */
+  postCard(caller: Caller, input: NewCard, prepared?: Prepared): Card {
+    return this.commitCard(caller, input, prepared).card;
+  }
+
+  /** The commit of a post or a patch. It awaits nothing, and it reads the stored card, its answer, the levels, the saved
+   * templates and the tag defaults itself, since each may have changed while the request was prepared. `dropped` names the
+   * stored files the card listed until now, which are on the list of files to delete. */
+  private commitCard(caller: Caller, input: NewCard, { kind: request, client, diagrams, lookups, uploaded }: Prepared = { kind: 'post' }): { card: Card; dropped: string[] } {
     if (!input || typeof input !== 'object') throw new InboxError(400, 'card must be an object');
     const { title, agent } = cardHeading(input);
     if (agent === SYSTEM_AGENT && caller.token !== '') throw new InboxError(403, 'the system agent is reserved');
@@ -1183,8 +1204,8 @@ export class Inbox {
     if (kind === 'system' && caller.token !== '') throw new InboxError(400, 'a system card from a client asks the inbox for something: send system.type subscribe or unsubscribe');
     // A client that posts the id of a card with the person's answer revises a card the person never sees again, as a
     // patch of it would. The check sits with the write: an answer can land while the post's files and checks are awaited.
-    // The inbox's own cards call postCard without `client`.
-    if (opts.client && caller.token !== '' && this.store.get<Answer>('answers', id)) throw new InboxError(409, ANSWERED_PATCH_REFUSAL(id));
+    // The inbox's own cards come without `client`.
+    if (client && caller.token !== '' && this.store.get<Answer>('answers', id)) throw new InboxError(409, ANSWERED_PATCH_REFUSAL(id));
     // A secret card that an older inbox stored still takes revisions. A new one is refused.
     const before = this.store.get<Card>('cards', id);
     if (kind === 'secret' && before?.kind !== 'secret') throw new InboxError(400, 'the secret card kind was removed. Place the secret widget in the card body instead: key = widget secret {"name": "API_KEY"}. The card_post tool fills its public key. A session that started before this change must restart to load that tool');
@@ -1202,14 +1223,13 @@ export class Inbox {
     this.requireMachine(input);
     // The widget record is settled here, before the hook call that reads the card goes out, so triage receives the record
     // that the person's card shows.
-    const request: RequestKind = opts.revise === true ? 'patch' : 'post';
     const content = draftBody({ kind: request, body: input.body, template: input.template }, before, this.catalog);
     const { body } = content;
     const secrets = body === undefined ? [] : secretInputs(String(body));
     if (body !== undefined && secrets.length) this.checkCandidates(String(body), before?.body);
     const privileged = body === undefined ? [] : this.checkPrivileged(privilegedActions(String(body)), secrets);
     const otp = body === undefined ? [] : this.checkOtp(oneTimeCodes(String(body)), agent, [...secrets, ...privileged], caller);
-    const attachments = draftAttachments(input.attachments, before?.attachments, storedFiles);
+    const attachments = draftAttachments(input.attachments, before?.attachments, uploaded);
     // The page drops what it cannot read of a body without a word, so the agent hears it here. An Image names an
     // attachment, so the check reads the attachments the card will hold.
     const bodyProblems = body === undefined || !this.checkBody || this.clientChecks ? [] : this.checkBody(String(body), namedAttachments(attachments ?? []));
@@ -1218,9 +1238,9 @@ export class Inbox {
     const tags = draftTags({ kind: request, tags: input.tags }, before, caller.token === '' || kind === 'system' ? undefined : { defaults: this.tagValues(caller.token, agent), limit: this.maxTagChars(), level: priority });
     const card = draftCard({ ...input, title, agent, pullRequests }, before, { id, token: caller.token, now, priority, answered, otpHolder: this.otpKeys?.holder }, { ...content, attachments, ...tags, secrets, privileged, otp });
     // Each capability checks its part of the card, and keeps it in its stored form.
-    for (const c of this.capabilities) c.fields(card, { before, prepared: prepared?.get(c) });
+    for (const c of this.capabilities) c.fields(card, { before, prepared: lookups?.get(c) });
     // The inbox's own system cards quote an agent's words, such as proposed guidance, and the page shows a diagram there as its source.
-    if (!this.clientChecks && (kind !== 'system' || caller.token !== '')) requireChecked(findDiagrams(card), checked);
+    if (!this.clientChecks && (kind !== 'system' || caller.token !== '')) requireChecked(findDiagrams(card), diagrams);
     // History and pushback have caps of their own, and the replies of older cards are stored data the card cap leaves out.
     const size = new TextEncoder().encode(JSON.stringify({ ...card, history: undefined, replies: undefined, pushback: undefined })).length;
     if (size > MAX_CARD_BYTES) throw new InboxError(413, `the card is ${size} bytes, over the limit of ${MAX_CARD_BYTES}. Attach large content as a file`);
@@ -1229,7 +1249,8 @@ export class Inbox {
     const shown = screened ? { card, first: false } : this.reached(card);
     // The files this post drops are listed right before the card stops listing them, so a stop between the two loses none.
     const kept = new Set(fileIds(attachments));
-    this.files.discardLater(fileIds(before?.attachments).filter((f) => !kept.has(f)));
+    const dropped = fileIds(before?.attachments).filter((f) => !kept.has(f));
+    this.files.discardLater(dropped);
     this.store.put('cards', id, shown.card);
     this.store.index(id, searchText(card));
     if (card.version === 1 && caller.token !== '') {
@@ -1245,9 +1266,9 @@ export class Inbox {
     }
     this.emit({ type: 'change', card: id });
     // Agent cards go through the card.created hook before the person sees them, and push once it lets them through.
-    if (screened) return this.requestTriage(card);
+    if (screened) return { card: this.requestTriage(card), dropped };
     if (shown.first) this.pushNew(shown.card);
-    return shown.card;
+    return { card: shown.card, dropped };
   }
 
   /** An inbox with a limit shows at most that many cards, so its state fits the hosted inbox's CPU time. The limit counts
@@ -2094,9 +2115,9 @@ export class Inbox {
     });
   }
 
-  /** Post a card. The bytes of each data: URL among its attachments go to the blob store first, then the card commits in
-   * one synchronous step. A post that gives a list of attachments replaces the card's, and the stored files that the new
-   * list leaves out are deleted after the commit. */
+  /** Post a card: prepare it, with every wait, then commit it in one synchronous step. A post that gives a list of
+   * attachments replaces the card's, and the stored files that the new list leaves out are deleted after the commit, so a
+   * refused post deletes none. */
   async postCardWithFiles(caller: Caller, input: NewCard): Promise<Card> {
     if (!input || typeof input !== 'object') throw new InboxError(400, 'card must be an object');
     // Hold the room this card will take from before the first await, so a post that arrives in between counts it as
@@ -2105,21 +2126,32 @@ export class Inbox {
     if (this.storageFull()) throw new InboxError(507, 'this inbox is full: remove cards, templates or widgets to make room');
     const release = this.reserveStorage();
     try {
-      return await this.postCardWithFilesHolding(caller, input);
+      const { input: ready, prepared, undo } = await this.prepareCard(caller, input);
+      let done: { card: Card; dropped: string[] };
+      try {
+        done = this.commitCard(caller, ready, prepared);
+      } catch (e) {
+        await undo?.();
+        throw e;
+      }
+      await this.files.discard(done.dropped);
+      return done.card;
     } finally {
       release();
     }
   }
 
-  /** postCardWithFiles with its room held: the awaits in here are why the caller reserves before them. */
-  private async postCardWithFilesHolding(caller: Caller, input: NewCard): Promise<Card> {
-    // What a capability looks up goes around postCard, so an agent cannot supply it.
+  /** Every wait of a post: what a capability looks up, the diagrams, the types of attachments given by address, and the
+   * bytes of each data: URL, which go to the blob store. It returns the card to commit. `undo` takes those bytes back when
+   * the commit fails. */
+  private async prepareCard(caller: Caller, input: NewCard): Promise<{ input: NewCard; prepared: Prepared; undo?: () => Promise<void> }> {
+    // What a capability looks up goes beside the card, so an agent cannot supply it.
     this.requireMachine(input);
-    const prepared = new Map<Capability, unknown>();
-    for (const c of this.capabilities) if (c.prepare) prepared.set(c, await c.prepare(input, this.machine));
-    const checked = await this.checkCard(input);
+    const lookups = new Map<Capability, unknown>();
+    for (const c of this.capabilities) if (c.prepare) lookups.set(c, await c.prepare(input, this.machine));
+    const prepared: Prepared = { kind: 'post', client: true, diagrams: await this.checkCard(input), lookups };
     const files = input.attachments;
-    if (!Array.isArray(files)) return this.postCard(caller, input, undefined, checked, prepared, { client: true });
+    if (!Array.isArray(files)) return { input, prepared };
     checkAttachmentCount(files);
     // Check the id before it goes into a blob key.
     const id = cardId(input);
@@ -2129,11 +2161,7 @@ export class Inbox {
     // An attachment given by address whose name says no type takes one from the address, or keeps the one the card
     // already had for that address, before the card commits. A list without a data: URL has no bytes to store.
     const given = await this.typesFromAddresses(files, before);
-    if (!given.some((f) => /^data:/.test(String(f?.src ?? '')))) {
-      const { card, dropped } = this.replaceAttachments(caller, { ...input, id, attachments: given }, undefined, checked, prepared);
-      await this.files.discard(dropped);
-      return card;
-    }
+    if (!given.some((f) => /^data:/.test(String(f?.src ?? '')))) return { input: { ...input, id, attachments: given }, prepared };
     const statedOnData = given.findIndex((f) => f.type !== undefined && /^data:/.test(String(f?.src ?? '')));
     if (statedOnData >= 0) throw new InboxError(400, `attachment ${index(statedOnData)}: a data: URL states its own type: leave type out`);
     const decoded = given.map((f, i) => (/^data:/.test(String(f?.src ?? '')) ? decodeDataUrl(i, f) : undefined));
@@ -2144,26 +2172,8 @@ export class Inbox {
       return [{ key: `${id}.${i}`, bytes: d.bytes, name, type: attachmentType({ name, type: d.type }), alt: f.alt ? String(f.alt).slice(0, 300) : undefined }];
     }), 'files');
     const left = refs.values();
-    const resolved = given.map((f, i): NewAttachment => (decoded[i] ? { src: '', ref: left.next().value! } : f));
-    let done: { card: Card; dropped: string[] };
-    try {
-      done = this.replaceAttachments(caller, { ...input, id, attachments: resolved }, new Set(refs.map((f) => f.id ?? '')), checked, prepared);
-    } catch (e) {
-      await undo();
-      throw e;
-    }
-    await this.files.discard(done.dropped);
-    return done.card;
-  }
-
-  /** Commit a post that gives its attachments, and name the stored files the card listed until now and lists no longer.
-   * It reads the card right before the commit, with no await between, because another update may have landed since the
-   * post began. The caller deletes the files after this returns, so a refused post deletes none. */
-  private replaceAttachments(caller: Caller, input: NewCard & { id: string }, uploaded: Set<string> | undefined, checked: CheckedDiagrams, prepared: Map<Capability, unknown>): { card: Card; dropped: string[] } {
-    const prior = this.store.get<Card>('cards', input.id);
-    const card = this.postCard(caller, input, uploaded, checked, prepared, { client: true });
-    const kept = new Set(card.attachments?.map((f) => f.id));
-    return { card, dropped: (prior?.attachments ?? []).flatMap((f) => (f.id && !kept.has(f.id) ? [f.id] : [])) };
+    const attachments = given.map((f, i): NewAttachment => (decoded[i] ? { src: '', ref: left.next().value! } : f));
+    return { input: { ...input, id, attachments }, prepared: { ...prepared, uploaded: new Set(fileIds(refs)) }, undo };
   }
 
   /** Whether the inbox keeps more than its storage limit, counting the room each post holds until it commits. A full
@@ -2239,7 +2249,7 @@ export class Inbox {
     const { card, input } = this.patched(caller, id, edits, field, pullRequests, agent);
     // postCard keeps the widgets and responses the card recorded, since a patch edits the body they already filled, and it does so
     // before the card.created hook call that reads them.
-    const next = this.postCard(caller, input, undefined, checked, undefined, { revise: true });
+    const next = this.postCard(caller, input, { kind: 'patch', diagrams: checked });
     this.restampApprovals(id, card.version, next.version);
     return next;
   }

@@ -7,7 +7,7 @@ import { Inbox, InboxError, type Caller } from '../../src/core/inbox.ts';
 import { MemoryBlobs, MemoryStorage } from '../../src/core/storage.ts';
 import { MIN_FILE_CHARGE } from '../../src/core/uploads.ts';
 import type { NewAttachment, NewCard } from '../../src/core/types.ts';
-import { agent, httpInbox } from './fixture.ts';
+import { agent, httpInbox, refused } from './fixture.ts';
 
 const other: Caller = { token: 'tb', role: 'agent' };
 const text = (words: string, name?: string): NewAttachment => ({ src: `data:text/plain;base64,${Buffer.from(words).toString('base64')}`, ...(name ? { name } : {}) });
@@ -28,12 +28,6 @@ function setup(probeFetch?: typeof fetch) {
     inbox.postCardWithFiles(caller, { id: 'c1', agent: 's1', title: 'q', attachments: attachments as NewAttachment[], ...card });
   return { inbox, keys, post, puts: () => puts };
 }
-
-const refused = (status: number, message: string) => (e: unknown): boolean => {
-  assert.ok(e instanceof InboxError, String(e));
-  assert.deepEqual([e.status, e.message], [status, message]);
-  return true;
-};
 
 describe('the file a ref names', () => {
   it('is one the card has now, so a file it had two versions ago is refused', async () => {

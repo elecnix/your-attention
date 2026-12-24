@@ -1,6 +1,7 @@
 // A stand-in inbox, its callers and the events one agent's stream receives, for the tests that post, send and answer.
+import assert from 'node:assert/strict';
 import { createHandler } from '../../src/core/http.ts';
-import { Inbox, type Caller } from '../../src/core/inbox.ts';
+import { Inbox, InboxError, type Caller } from '../../src/core/inbox.ts';
 import { MemoryBlobs, MemoryStorage } from '../../src/core/storage.ts';
 import type { AgentEvent, Answer, Card } from '../../src/core/types.ts';
 
@@ -31,6 +32,13 @@ export function oneCardInbox(): Inbox {
 
 /** An answer to card c1: the values and comment a test reads back. */
 export const answered = (values: Record<string, unknown> = {}, comment = ''): Answer => ({ card: 'c1', version: 1, values, comment, delivery: 'default', savedAt: 1, deliveredAt: null, readAt: null, forcedAt: null, previous: [] });
+
+/** Whether an error is the inbox's refusal with this status and message, as `assert.throws` and `assert.rejects` ask. */
+export const refused = (status: number, message: string) => (e: unknown): boolean => {
+  assert.ok(e instanceof InboxError, String(e));
+  assert.deepEqual([e.status, e.message], [status, message]);
+  return true;
+};
 
 /** An inbox behind the HTTP handler, with the tokens of a page, two agents and an extension, and the call function that
  * sends one of them with each request. */

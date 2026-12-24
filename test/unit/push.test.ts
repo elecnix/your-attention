@@ -170,7 +170,7 @@ describe('a push for each new card', () => {
     await settle();
     assert.equal(sent.length, 0);
     inbox.savePush(owner, await device('a'));
-    inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'First, revised' }, undefined, undefined, undefined, { revise: true });
+    inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'First, revised' }, { kind: 'patch' });
     await settle();
     assert.equal(sent.length, 0, 'a revision is not a new card');
     inbox.postCard(agent, { id: 'c2', agent: 's1', title: 'Second' });
@@ -328,7 +328,7 @@ describe('a push waits for triage, and goes once', () => {
     inbox.hookVerdict(ext, calls[0]!.id, 'pass', '');
     await settle();
     assert.equal(sent.length, 1);
-    inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Screened, revised' }, undefined, undefined, undefined, { revise: true });
+    inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Screened, revised' }, { kind: 'patch' });
     await settle();
     assert.equal(sent.length, 1, 'one card, one push');
   });
@@ -351,7 +351,7 @@ describe('a push waits for triage, and goes once', () => {
     delete stored['pushed'];
     store.put('cards', 'old', stored);
     inbox.savePush(owner, await device('a'));
-    inbox.postCard(agent, { id: 'old', agent: 's1', title: 'Revised after the deploy' }, undefined, undefined, undefined, { revise: true });
+    inbox.postCard(agent, { id: 'old', agent: 's1', title: 'Revised after the deploy' }, { kind: 'patch' });
     await settle();
     assert.equal(sent.length, 0, 'the person already had this card');
   });
@@ -732,7 +732,7 @@ describe('a push that closes the notices of answered cards', () => {
     const card = inbox.postCard(agent, { agent: 's1', title: 'First' });
     await settle();
     assert.equal(sent.length, 1);
-    inbox.postCard(agent, { id: card.id, agent: 's1', title: 'First, revised' }, undefined, undefined, undefined, { revise: true });
+    inbox.postCard(agent, { id: card.id, agent: 's1', title: 'First, revised' }, { kind: 'patch' });
     // A device that subscribes after the card was shown must not push it again either.
     inbox.savePush(owner, await device('late'));
     await settle();
