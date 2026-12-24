@@ -1280,8 +1280,13 @@ export class Inbox {
     let widgets = before?.widgets;
     let responses = before?.responses;
     if (expanded) {
-      widgets = expanded.used.length ? distinctWidgets(expanded.used) : undefined;
-      responses = expanded.responses.length ? expanded.responses : undefined;
+      // A patch edits the body the widgets already filled, which no longer holds their placements, so the card keeps the
+      // widgets and responses it recorded, and adds any the patch placed. The merge sits here, before the hook call that
+      // reads the card goes out, so triage receives the record that the person's card shows.
+      const used = opts.revise === true && before?.widgets ? [...before.widgets, ...expanded.used] : expanded.used;
+      const answers = opts.revise === true && before?.responses ? [...before.responses, ...expanded.responses] : expanded.responses;
+      widgets = used.length ? distinctWidgets(used) : undefined;
+      responses = answers.length ? answers : undefined;
     }
     let attachments = before?.attachments;
     if (input.attachments !== undefined) {
@@ -2416,14 +2421,11 @@ export class Inbox {
   /** Edit a card the way a coding agent edits a file: each edit replaces text that occurs exactly once. */
   patchCard(caller: Caller, id: string, edits: { old: string; new: string }[], field?: string, checked?: CheckedDiagrams, pullRequests?: PullRequest | PullRequest[] | null, agent?: string): Card {
     const { card, input } = this.patched(caller, id, edits, field, pullRequests, agent);
+    // postCard keeps the widgets and responses the card recorded, since a patch edits the body they already filled, and it does so
+    // before the card.created hook call that reads them.
     const next = this.postCard(caller, input, undefined, checked, undefined, { revise: true });
     this.restampApprovals(id, card.version, next.version);
-    // A patch edits the body the widgets already filled, so the card still shows them and keeps their responses, and any the patch placed.
-    if (!card.widgets) return next;
-    const responses = [...(card.responses ?? []), ...(next.responses ?? [])];
-    const kept = { ...next, widgets: distinctWidgets([...card.widgets, ...(next.widgets ?? [])]), ...(responses.length ? { responses } : {}) };
-    this.store.put('cards', kept.id, kept);
-    return kept;
+    return next;
   }
 
   /** After a patch of the pull requests alone, which the inbox takes after an answer, carry each approval result that
