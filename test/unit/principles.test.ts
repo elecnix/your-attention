@@ -59,7 +59,7 @@ describe('principles', () => {
   it('refuses a sealed value on a card the agent closed, since no process would be left to open it', () => {
     // DP21: a closed card still takes an answer, but a secret sealed on it would be stored and opened by nobody. The key
     // pair lives only in the memory of the process that posted the card, and the close took the request back.
-    const answer = /async answer\(id: string[\s\S]*?\n  \}\n/.exec(read('inbox.ts'))?.[0] ?? '';
+    const answer = /async takeAnswer\(id: string[\s\S]*?\n  \}\n/.exec(read('inbox.ts'))?.[0] ?? '';
     // An exact `else if` with the guard alone, after the decline branch: a widened condition, or a negation, moves it and
     // stops this matching.
     const decline = answer.indexOf('isDecline(v)) values[field] = { decline: true }');

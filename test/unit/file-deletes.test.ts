@@ -135,7 +135,9 @@ describe('a storage that refuses one write', () => {
         s.log.refuses = () => false;
         refused++;
         const which = `write ${at}: ${s.log.writes[at - 1]}`;
-        assert.match(error?.message ?? 'no error', /the storage is full/, which);
+        // The card is saved and its old file is gone, so the caller hears nothing of a list that is only too long.
+        if (s.log.writes[at - 1] === `delete meta ${LIST}`) assert.equal(error, undefined, which);
+        else assert.match(error?.message ?? 'no error', /the storage is full/, which);
         await s.inbox.purge();
         assert.deepEqual([[...s.files].sort(), s.waiting()], [s.listed().sort(), []], which);
         assert.equal(s.inbox.uploads().used, charged + (saved(s) ? K : 0), which);

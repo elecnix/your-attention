@@ -24,7 +24,8 @@ export interface Upload extends Omit<Attachment, 'id' | 'size' | 'url'> {
 export interface SavedUploads {
   /** One reference for each file, in the order given. */
   refs: Attachment[];
-  /** Delete the files and give their bytes back, for a write that failed. It leaves files that a record lists already. */
+  /** Delete the files and give their bytes back, for a write that failed. It leaves files that a record lists already,
+   * does its work once however often it is called, and never throws, so the caller reports why its write failed. */
   undo: () => Promise<void>;
 }
 
@@ -64,14 +65,16 @@ export class Uploads {
     }
     if (charge) this.store.put('meta', UPLOADED, used + charge);
     const refs: Attachment[] = [];
-    const undo = async (): Promise<void> => {
+    const takeBack = async (): Promise<void> => {
       const ids = refs.map((f) => f.id ?? '');
       // The record is saved when a write that comes after it fails. Its files and their charge stay then. One write saves
       // the record with all of them, so it lists every file or none.
       if (ids.some((id) => this.isListed(id))) return;
       await this.discard(ids);
-      this.store.put('meta', UPLOADED, Math.max(0, this.total().used - charge));
+      try { this.store.put('meta', UPLOADED, Math.max(0, this.total().used - charge)); } catch { /* The bytes stay counted. */ }
     };
+    let undone: Promise<void> | undefined;
+    const undo = (): Promise<void> => (undone ??= takeBack());
     // Wait for every put, so a put that fails leaves none of the others behind. Each key is listed before its put starts.
     const settled = await Promise.allSettled(files.map(async ({ key, bytes, name, type, ...rest }): Promise<void> => {
       const id = `${key}.${randomId(6)}`;
@@ -93,7 +96,8 @@ export class Uploads {
     if (!ids.length) return;
     // A storage that refuses the list must not hide why the caller deletes these files, so the deletes go ahead.
     try { this.discardLater(ids); } catch { /* A file whose delete fails as well is then on no list. */ }
-    await this.deleteListed(ids);
+    // The next purge deletes again each file that stays on the list, and clears it.
+    try { await this.deleteListed(ids); } catch { /* The storage refused only the shorter list. */ }
   }
 
   /** Leave files to the next purge. Call it before deleting the records that list them, so a crash between the two loses

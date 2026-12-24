@@ -3,6 +3,9 @@
 // Each seed starts a few calls on one card at the same time, lets their waits end in an order of its own, and may refuse
 // one write. The fixture holds the version or the error of each call, and a summary of the card and its files. Never make the fixture again from the
 // code of today to turn this test green: a seed that differs is a call that ends in another way.
+//
+// Nine seeds end otherwise than at that commit, on purpose: 27, 36, 151, 166, 210, 426, 496, 518 and 598. Each refuses a
+// write of the cleanup that follows a post, which no longer replaces the post's own result.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
