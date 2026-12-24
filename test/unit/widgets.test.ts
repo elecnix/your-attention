@@ -80,6 +80,25 @@ describe('a patched card with widgets', () => {
   });
 });
 
+describe('a patched card with widgets, as the card.created hook receives it', () => {
+  it('carries the widgets its body placed, since triage reads that record to find them', () => {
+    const inbox = new Inbox(new MemoryStorage());
+    const agent = { token: 'ta', role: 'agent' as const };
+    const heard: { version: number; widgets: unknown }[] = [];
+    inbox.connectExtension({ token: 'tx', role: 'extension' }, { name: 'triage', hooks: ['card.created'] }, (e) => {
+      if (e.type === 'hook' && e.hook === 'card.created') heard.push({ version: e.card.version, widgets: e.card.widgets });
+    });
+    inbox.saveWidget('review-request', 'root = Card([head])\nhead = CardHeader({{message}}, "review")');
+    inbox.postCard(agent, { id: 'r1', agent: 's1', title: 'Review', text: 'first text', body: 'root = Card([req])\nreq = widget review-request {"message": "Adds a dashboard."}' });
+    inbox.patchCard(agent, 'r1', [{ old: 'first text', new: 'second text' }], 'text');
+    const record = [{ name: 'review-request', version: 1 }];
+    assert.deepEqual(heard.map((h) => h.version), [1, 2], 'the post and the patch each call the hook');
+    assert.deepEqual(heard[0]?.widgets, record, 'the post names its widget');
+    assert.deepEqual(heard[1]?.widgets, record, 'the patch keeps the record the hook receives, as it does the stored card');
+    assert.deepEqual(inbox.getCard('r1').widgets, record);
+  });
+});
+
 describe('widget limits and records', () => {
   it('refuse a card whose widgets fan out past 100 placements', () => {
     const fan = (next: string) => `root = Card([${Array.from({ length: 10 }, (_, i) => `p${i}`).join(', ')}])\n${Array.from({ length: 10 }, (_, i) => `p${i} = widget ${next} {}`).join('\n')}`;
