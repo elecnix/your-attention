@@ -197,6 +197,25 @@ describe('a crash at any write', () => {
     });
   }
 
+  for (const [name, next] of [['a new file', [image('new')]], ['no file', []]] as const) {
+    it(`of a post that replaces a file with ${name} forgets none, and the card keeps the files it lists`, async () => {
+      let steps = 0;
+      for (let at = 1; ; at++) {
+        const s = setup();
+        const old = (await s.post('c1', [image('old')])).attachments![0]!.id!;
+        s.log.writes.length = 0;
+        const crashed = await crash(s, () => s.post('c1', [...next], 'revised'), at);
+        assert.ok(!s.files.has(old) || s.listed().includes(old) || s.waiting().includes(old), `at write ${at}`);
+        await s.start().purge();
+        assert.deepEqual([s.listed().filter((f) => !s.files.has(f)), s.waiting()], [[], []], `at write ${at}`);
+        assert.equal(s.files.has(old), s.listed().includes(old), `at write ${at}`);
+        if (!crashed) break;
+        steps++;
+      }
+      assert.ok(steps > 2, `it stopped at ${steps} writes`);
+    });
+  }
+
   it('while the deletes of a purge wait leaves the files to the purge after the restart', async () => {
     for (const change of [CHANGES[1]![1], CHANGES[2]![1]]) {
       const s = await old();

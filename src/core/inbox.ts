@@ -1227,6 +1227,9 @@ export class Inbox {
     // A card no triage hook screens reaches the person at once. An agent's ask or secret card waits for the hook.
     const screened = (kind === 'ask' || kind === 'secret') && caller.token !== '';
     const shown = screened ? { card, first: false } : this.reached(card);
+    // The files this post drops are listed right before the card stops listing them, so a stop between the two loses none.
+    const kept = new Set(fileIds(attachments));
+    this.files.discardLater(fileIds(before?.attachments).filter((f) => !kept.has(f)));
     this.store.put('cards', id, shown.card);
     this.store.index(id, searchText(card));
     if (card.version === 1 && caller.token !== '') {

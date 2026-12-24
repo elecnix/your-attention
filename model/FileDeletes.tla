@@ -3,9 +3,9 @@
 \*
 \* `purge`, `sweep` and `reset` (src/core/inbox.ts) list the files of the records they are about to
 \* delete, then delete those records. A purge may keep some of them, once it has made enough room.
-\* A post that replaces a file and a refund list files too, then delete them at once (`discard` in
-\* src/core/uploads.ts). Each delete awaits the store, so other changes run meanwhile. The inbox may
-\* stop at any step.
+\* A post that replaces a file lists it, then writes the card without it. It then deletes that file
+\* alone (`discard` in src/core/uploads.ts), where a purge and a reset delete the whole list. Each
+\* delete awaits the store, so other changes run meanwhile. The inbox may stop at any step.
 \*
 \* With each constant TRUE, the model is the code.
 \*   Reread      After its await, a call takes off the list only what it deleted. FALSE is the purge
@@ -18,8 +18,6 @@
 \* The model leaves out these things:
 \*   - Past a cap of 1,000 files, the code drops a file whose delete just failed.
 \*   - A stop during an upload or a refund leaves a file that no record or list has, and its charge.
-\*   - A stop between a post's write of its card and the write of the list, which follows with no
-\*     await, loses the file the card replaced. Here the two are one step.
 \*   - A locked inbox can't read a sent card, so a purge there takes its image for one no record
 \*     lists. Only a sweep or a reset lists such an image, to delete the record that goes with it.
 EXTENDS Naturals
@@ -33,7 +31,7 @@ VARIABLES
   listed,   \* the files a record lists
   stored,   \* the files in the store
   pending,  \* the list of files to delete
-  going,    \* the files of the records that a change is about to delete
+  going,    \* the files that a change is about to take off their records
   tried,    \* for each call that awaits its deletes, the files it deletes
   began     \* the list as that call read it when it started
 
@@ -46,7 +44,8 @@ Init == /\ listed = FILES
         /\ tried = [c \in CALLS |-> {}]
         /\ began = [c \in CALLS |-> {}]
 
-\* A purge, a sweep or a reset picks its records. Nothing else runs until it has deleted them.
+\* A purge, a sweep or a reset picks its records, or a post the files it drops. Nothing else runs
+\* until the records list those files no longer.
 Picks(fs) == /\ going = {}
              /\ fs # {}
              /\ fs \subseteq listed
@@ -54,8 +53,8 @@ Picks(fs) == /\ going = {}
              /\ pending' = (IF ListsFirst THEN pending \union fs ELSE pending)
              /\ UNCHANGED <<listed, stored, tried, began>>
 
-\* It deletes the records of `gone` and keeps the others. With ListsFirst FALSE, it goes straight on
-\* to delete their files.
+\* The files in `gone` go off their records, and the others stay. With ListsFirst FALSE, the change
+\* goes straight on to delete the files.
 Deletes(c, gone) == /\ going # {}
                     /\ gone \subseteq going
                     /\ going' = {}
@@ -66,15 +65,14 @@ Deletes(c, gone) == /\ going # {}
                             /\ began' = [began EXCEPT ![c] = pending]
                     /\ UNCHANGED <<stored, pending>>
 
-\* A post drops one file of a card and deletes it at once.
-Drops(c, f) == /\ going = {}
-               /\ tried[c] = {}
-               /\ f \in listed
-               /\ listed' = listed \ {f}
-               /\ pending' = (IF ListsFirst THEN pending \union {f} ELSE pending)
-               /\ tried' = [tried EXCEPT ![c] = {f}]
-               /\ began' = [began EXCEPT ![c] = {}]
-               /\ UNCHANGED <<stored, going>>
+\* A post deletes the files it dropped. The model lets a call take any files that only the list has.
+Discards(c, fs) == /\ going = {}
+                   /\ tried[c] = {}
+                   /\ fs # {}
+                   /\ fs \subseteq (pending \ listed)
+                   /\ tried' = [tried EXCEPT ![c] = fs]
+                   /\ began' = [began EXCEPT ![c] = {}]
+                   /\ UNCHANGED <<listed, stored, pending, going>>
 
 \* The end of a purge or a reset starts the deletes of every file on the list.
 Free == IF Checks THEN pending \ listed ELSE pending
@@ -106,7 +104,7 @@ Stops == /\ going' = {}
 
 Next == \/ \E fs \in SUBSET FILES : Picks(fs)
         \/ \E c \in CALLS : \E gone \in SUBSET FILES : Deletes(c, gone)
-        \/ \E c \in CALLS : \E f \in FILES : Drops(c, f)
+        \/ \E c \in CALLS : \E fs \in SUBSET FILES : Discards(c, fs)
         \/ \E c \in CALLS : PurgeStarts(c)
         \/ \E c \in CALLS : \E failed \in SUBSET FILES : Ends(c, failed)
         \/ Stops

@@ -94,7 +94,10 @@ export class Uploads {
   /** Leave files to the next purge. Call it before deleting the records that list them, so a crash between the two loses
    * no file. */
   discardLater(ids: string[]): void {
-    if (ids.length) this.store.put('meta', PENDING_DELETES, [...new Set([...this.pending(), ...ids])]);
+    if (!ids.length) return;
+    const pending = this.pending();
+    const all = new Set([...pending, ...ids]);
+    if (all.size > pending.length) this.store.put('meta', PENDING_DELETES, [...all]);
   }
 
   /** Delete every file on the list, except one that a record still lists: the change that was to delete the record
