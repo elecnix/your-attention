@@ -1270,7 +1270,7 @@ export function App() {
     // A revision of a card the person began to answer: the words above Send may not be the ones they began on.
     const revised = !a && begunAt.current[current.id] !== undefined && current.version > begunAt.current[current.id]
       ? h('div', { className: 'note warn revised-note', role: 'status' },
-        h('span', null, `The agent revised this card at ${clock(current.updatedAt)}. Read it again${current.approvals && current.approvals.length ? ': your approvals are off.' : ' before you send.'}`),
+        h('span', null, `The agent revised this card at ${clock(current.updatedAt)}. Read it again${current.approvals && current.approvals.length && !Object.values(picksOf(current)).some(Boolean) ? ': your approvals are off.' : ' before you send.'}`),
         h('button', { type: 'button', onClick: () => dismissRevised(current) }, 'Dismiss'))
       : null;
     const beforeSend = revised || approvals ? h(React.Fragment, null, revised, approvals) : null;

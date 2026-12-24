@@ -456,12 +456,12 @@ export class Client {
     // A caller that names its session lets the inbox refuse to close a card that changed hands away from it.
     return this.call('POST', `/v1/cards/${encodeURIComponent(id)}/close`, { kind, outcome, ifUnanswered, ...(agent === undefined ? {} : { agent }) });
   }
-  /** Patch a card. The reply carries `fields`, the IDs of the new version, which differ from every earlier one's. */
-  /** Patch a card. `agent` names the session that patches it, so the inbox refuses the id of another session's card. */
+  /** Patch a card. The reply carries `fields`, the IDs of the new version, which differ from every earlier one's. `agent`
+   * names the session that patches it, so the inbox refuses the id of another session's card, as it does on a close. */
   async patch(id: string, edits: { old: string; new: string }[], field?: string, pullRequests?: PullRequest | PullRequest[] | null, agent?: string): Promise<Card & { warning?: string; fields: FieldId[] }> {
     const route = `/v1/cards/${encodeURIComponent(id)}/patch`;
     await this.checkFirst(`POST ${route}`, { id, edits, field, pullRequests });
-    const patched = await this.call<Card & { warning?: string }>('POST', route, { edits, field, pullRequests, ...(agent ? { agent } : {}) });
+    const patched = await this.call<Card & { warning?: string }>('POST', route, { edits, field, pullRequests, ...(agent === undefined ? {} : { agent }) });
     return { ...patched, fields: cardFields(patched) };
   }
   status(id: string, status: string): Promise<Card> { return this.call('POST', `/v1/cards/${encodeURIComponent(id)}/status`, { status }); }

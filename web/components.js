@@ -1917,7 +1917,8 @@ export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, onForward
   // Whether the frame on the page has loaded and holds that form, so it can answer for it.
   const ready = React.useRef(false);
   // A revision that leaves the HTML alone loads no new frame, so the form stays the one on screen.
-  React.useLayoutEffect(() => { form.current = null; ready.current = false; }, [card.id, card.html]);
+  // A new page sets the baseline again, so a field it fills by itself never counts as the person's.
+  React.useLayoutEffect(() => { form.current = null; ready.current = false; formAtLoad.current = undefined; }, [card.id, card.html]);
   React.useLayoutEffect(() => { if (halted || away) ready.current = false; }, [halted, away]);
   React.useEffect(() => setAlways(allowed), [allowed]);
   React.useEffect(() => {

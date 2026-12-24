@@ -110,6 +110,32 @@ test('typing in the page of an HTML card marks it begun, so a revision shows the
   await inbox.server.inbox.setSettings({ allowHtml: false });
 });
 
+test('turning an approval back on after a revision drops the words that say your approvals are off', async ({ page }) => {
+  await openCard(page, 'rv-repick', 'Push it?', { approvals: [approval] });
+  await page.locator('.focus-card .approval-toggle').click();
+  await inbox.agent.post({ id: 'rv-repick', agent: 's-rv-repick', title: 'Push it?', text: 'The branch moved.', approvals: [approval], priority: 'now' });
+  await expect(notice(page)).toHaveText(NOTICE);
+  await page.locator('.focus-card .approval-toggle').click();
+  await expect(page.locator('.focus-card .approval-toggle')).toHaveAttribute('aria-pressed', 'true');
+  await expect(notice(page)).toHaveText(PLAIN);
+});
+
+test('a revision that adds a filled field to an HTML card the person never touched shows no notice at the next revision', async ({ page }) => {
+  await inbox.server.inbox.setSettings({ allowHtml: true });
+  const html = (fields: string) => `<p>Fill it in.</p>${fields}`;
+  const branch = '<label>Branch <input name="branch"></label>';
+  await openCard(page, 'rv-html-fresh', 'Which tag to cut?', { html: html(branch) });
+  await htmlCardFrame(page);
+  await inbox.agent.post({ id: 'rv-html-fresh', agent: 's-rv-html-fresh', title: 'Which tag to cut?', html: html(`${branch}<label>Tag <input name="tag" value="v1.4.0"></label>`), priority: 'now' });
+  await expect(page.frameLocator('iframe.html-card').locator('input[name="tag"]')).toBeVisible();
+  await page.frameLocator('iframe.html-card').locator('body').evaluate(() => new Promise((done) => setTimeout(done, 300)));
+  await inbox.agent.post({ id: 'rv-html-fresh', agent: 's-rv-html-fresh', title: 'Which tag to cut?', html: html(`${branch}<label>Tag <input name="tag" value="v1.4.0" placeholder="v1.5.0"></label>`), priority: 'now' });
+  await expect(page.frameLocator('iframe.html-card').locator('input[placeholder="v1.5.0"]')).toBeVisible();
+  await page.frameLocator('iframe.html-card').locator('body').evaluate(() => new Promise((done) => setTimeout(done, 300)));
+  await expect(notice(page)).toHaveCount(0);
+  await inbox.server.inbox.setSettings({ allowHtml: false });
+});
+
 test('Dismiss hides the notice and keeps the comment, and the next revision shows it again', async ({ page }) => {
   await openCard(page, 'rv-dismiss', 'Deploy now?', { approvals: [approval] });
   await page.locator('.focus-card textarea:not(.approval-text)').fill('Yes, but watch the queue.');

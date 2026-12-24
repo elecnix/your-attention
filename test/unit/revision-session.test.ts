@@ -9,7 +9,7 @@ import { MemoryBlobs, MemoryStorage } from '../../src/core/storage.ts';
 import type { Answer } from '../../src/core/types.ts';
 import { runTool } from '../../src/integrations/run-tool.ts';
 import { SecretRequests } from '../../src/integrations/secrets.ts';
-import type { Client } from '../../src/client.ts';
+import { Client } from '../../src/client.ts';
 import { sending } from './typing-fixture.ts';
 
 const agent: Caller = { token: 'ta', role: 'agent' };
@@ -56,6 +56,18 @@ describe('a revision names the session that holds the card', () => {
     const client = { patch: async (...args: unknown[]) => { sent.push(args); return { id: 'c1', version: 2, kind: 'ask', fields: [] }; } } as unknown as Client;
     await runTool({ inbox: client, secrets: new SecretRequests(), agent: 'session-a', origin: async () => undefined, arrival: 'later' }, 'card_patch', { card_id: 'c1', edits: [{ old: 'a', new: 'b' }] });
     assert.equal((sent[0] as unknown[])[4], 'session-a');
+  });
+
+  it('a patch sends an empty session name as it is, as a close does, so the inbox refuses it', async () => {
+    const bodies: unknown[] = [];
+    const client = new Client({ url: 'http://inbox.test', token: 't' });
+    const stub = client as unknown as { call: (m: string, r: string, b: unknown) => Promise<unknown>; checkFirst: () => Promise<void> };
+    stub.checkFirst = async () => {};
+    stub.call = async (_m, _r, body) => { bodies.push(body); return { id: 'c1', version: 2, kind: 'ask' }; };
+    await client.patch('c1', [{ old: 'a', new: 'b' }], undefined, undefined, '');
+    await client.patch('c1', [{ old: 'a', new: 'b' }]);
+    assert.deepEqual(bodies.map((b) => (b as { agent?: string }).agent), ['', undefined]);
+    assert.equal('agent' in (bodies[1] as object), false);
   });
 });
 
