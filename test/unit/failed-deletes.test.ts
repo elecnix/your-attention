@@ -107,7 +107,7 @@ describe('an image a sweep leaves while a purge waits for its deletes', () => {
 
 describe('the cap on the files that wait for a purge', () => {
   it('drops only a file whose delete failed, however many a sweep leaves', async () => {
-    const { inbox, files, tried, store, sendOld, purgeWaits } = setup();
+    const { inbox, files, tried, store, records, sendOld, purgeWaits } = setup();
     store.fails = true;
     await sendOld(100, 10);
     inbox.sweep();
@@ -115,6 +115,7 @@ describe('the cap on the files that wait for a purge', () => {
     await sendOld(150, 10);
     inbox.sweep();
     await end();
+    assert.equal(records.get<string[]>('meta', 'pending-file-deletes')?.length, 1500, 'the ones the sweep left fill the list');
     await inbox.purge();
     assert.deepEqual([files.size, tried.size], [2500, 2500], 'each file had one try at least');
     tried.clear();

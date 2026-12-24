@@ -3714,8 +3714,13 @@ export class Inbox {
     for (const p of answer.previous) delete (p as Partial<Answer>).previous;
     // The card moves before the answer is stored, in the same turn, so the answer is only ever the new holder's.
     const move = handOver && personMove(handOver.to, handOver.note);
-    if (move) card = this.writeMove(card, move);
-    this.store.put('answers', id, answer);
+    try {
+      if (move) card = this.writeMove(card, move);
+      this.store.put('answers', id, answer);
+    } catch (e) {
+      await refund();
+      throw e;
+    }
     for (const t of minted) this.store.put('otptickets', t.id, t);
     this.store.index(id, `${searchText(card)}\n${answerWords(answer)}`);
     this.usage.record('answers');
@@ -5630,36 +5635,54 @@ export class Inbox {
     const now = this.now();
     // Set before any work, so a pass that throws leaves a retry, and room is never due now at every call.
     if (this.needsRoom()) this.store.put('meta', PURGE_CONTINUE, { at: now + ROOM_RETRY_MS });
-    // The cards this pass may delete. How many make enough room shows only as they go, so it can keep the last ones.
-    const batch = new Map<string, { card: Card; since: number }>();
-    for (const { id, since } of this.purgeQueue()) {
-      if (batch.size >= PURGE_BATCH || (now - since < PURGE_AFTER_MS && !this.needsRoom())) break;
+    const queue = this.purgeQueue();
+    // The files of the cards past their 30 days are listed in one write before the first record goes, so a stop at any
+    // step loses none of them.
+    const due = new Map<string, Card>();
+    for (const { id, since } of queue) {
+      if (due.size >= PURGE_BATCH || now - since < PURGE_AFTER_MS) break;
       const card = this.store.get<Card>('cards', id);
-      if (!card) {
-        // A row whose card is gone would stay due forever, so it goes too.
-        this.store.delete('cleared', id);
-        this.store.delete('summaries', id);
-        continue;
-      }
-      batch.set(id, { card, since });
+      if (card) due.set(id, card);
     }
-    // Their files are listed in one write before the first record goes, so a crash loses none of them.
-    this.files.discardLater([...batch.values()].flatMap(({ card }) => this.filesOf(card)));
+    const before = this.limitedBytes();
+    this.files.discardLater([...due.values()].flatMap((card) => this.filesOf(card)));
+    // The list goes soon, so it never makes a card go.
+    const list = this.limitedBytes() - before;
+    // How many cards must go to make room shows only as they go, so their files are listed after them. Only the hosted
+    // inbox has a storage limit, and its platform saves writes with no `await` between them together or not at all:
+    // https://developers.cloudflare.com/durable-objects/best-practices/rules-of-durable-objects/ ("Write coalescing").
+    const forRoom: string[] = [];
     let removed = 0;
-    for (const [id, { since }] of batch) {
-      if (now - since < PURGE_AFTER_MS && !this.needsRoom()) break;
-      this.drop(id);
-      removed++;
+    let full: boolean;
+    try {
+      for (const { id, since } of queue) {
+        const old = now - since >= PURGE_AFTER_MS;
+        if (removed >= PURGE_BATCH || (!old && !this.needsRoom(list))) break;
+        const card = due.get(id) ?? this.store.get<Card>('cards', id);
+        due.delete(id);
+        if (!card) {
+          // A row whose card is gone would stay due forever, so it goes too.
+          this.store.delete('cleared', id);
+          this.store.delete('summaries', id);
+          continue;
+        }
+        if (!old) forRoom.push(...this.filesOf(card));
+        this.drop(id);
+        removed++;
+      }
+      full = this.needsRoom(list);
+    } finally {
+      // A storage that refuses the list leaves these files to the purge below, which is given them.
+      try { this.files.discardLater(forRoom); } catch { /* They are deleted below all the same. */ }
     }
     // A pass that filled its batch leaves more to delete, due at once. One that left the storage full keeps the retry it
     // set as it started, and one that finished deletes the moment.
     const earlier = this.store.get<{ at: number }>('meta', PURGE_CONTINUE);
     if (removed >= PURGE_BATCH) this.store.put('meta', PURGE_CONTINUE, { at: now });
-    else if (earlier && !this.needsRoom()) this.store.delete('meta', PURGE_CONTINUE);
+    else if (earlier && !full) this.store.delete('meta', PURGE_CONTINUE);
     // Every record goes before the first await, so no request sees half a batch.
     if (removed) this.emit({ type: 'change', card: '' });
-    // The file of a card this pass kept comes off the list, and one whose delete fails waits for the next pass.
-    await this.files.purge();
+    await this.files.purge(forRoom);
     return { removed };
   }
 
@@ -5676,8 +5699,13 @@ export class Inbox {
   }
 
   /** Whether the storage holds more than its limit less the headroom the purge keeps free. */
-  private needsRoom(): boolean {
-    return this.storageLimit !== undefined && (this.store.bytes?.() ?? 0) > this.storageLimit * (1 - STORAGE_HEADROOM);
+  private needsRoom(spare = 0): boolean {
+    return this.storageLimit !== undefined && this.limitedBytes() - spare > this.storageLimit * (1 - STORAGE_HEADROOM);
+  }
+
+  /** The bytes an inbox with a storage limit stores. Without a limit nothing reads them, so they are not counted. */
+  private limitedBytes(): number {
+    return this.storageLimit === undefined ? 0 : (this.store.bytes?.() ?? 0);
   }
 
   /** Delete a card's records and search entry. The records go before its files: an answer that lands while the files are

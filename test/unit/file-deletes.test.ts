@@ -10,11 +10,14 @@ import { agent, owner } from './fixture.ts';
 
 const K = MIN_FILE_CHARGE;
 const LIST = 'pending-file-deletes';
+/** Four cards of ten files are 5,054 bytes here. The purge keeps 20% of this free, which one card less gives. */
+const ROOM_LIMIT = 5_500;
 const image = (name: string): NewAttachment => ({ src: `data:image/png;base64,${Buffer.from(name).toString('base64')}`, name });
 
 /** An inbox with the keys its file store holds. `store.fails` makes each delete fail, `store.wait` holds one back, and
- * `store.puts` says which puts fail. `writes` is each write to the records, and the one numbered `crashAt` throws. */
-function setup(limits: { storageLimitBytes?: number } = {}) {
+ * `store.puts` says which puts fail. `writes` is each write to the records: every one from number `crashAt` on throws, as
+ * after a crash, and so does one that `refuses` picks. */
+function setup() {
   let t = 1_000_000_000;
   const files = new Set<string>();
   const blobs = new MemoryBlobs();
@@ -33,16 +36,17 @@ function setup(limits: { storageLimitBytes?: number } = {}) {
     files.delete(key);
   };
   const records = new MemoryStorage();
-  const log = { writes: [] as string[], crashAt: Infinity };
+  const log = { writes: [] as string[], crashAt: Infinity, refuses: (_: string, _at: number): boolean => false };
   const write = (what: string) => {
     if (log.writes.length + 1 >= log.crashAt) throw new Error('crash');
     log.writes.push(what);
+    if (log.refuses(what, log.writes.length)) throw new Error('the storage is full');
   };
   const put1 = records.put.bind(records);
   const delete1 = records.delete.bind(records);
   records.put = (collection, id, value) => { write(`put ${collection} ${id}`); put1(collection, id, value); };
   records.delete = (collection, id) => { write(`delete ${collection} ${id}`); delete1(collection, id); };
-  const start = () => new Inbox(records, () => t, blobs, limits);
+  const start = (limits: { storageLimitBytes?: number } = {}) => new Inbox(records, () => t, blobs, limits);
   const inbox = start();
   const post = (id: string, attachments: NewAttachment[], title = 'q', by = inbox) => by.postCardWithFiles(agent, { id, agent: 's1', title, attachments });
   const listed = () => [
@@ -103,6 +107,75 @@ describe('a refused write whose files the store fails to delete', () => {
       assert.equal(s.files.size, 0);
     });
   }
+});
+
+describe('a storage that refuses one write', () => {
+  for (const [name, first] of [['a new card', false], ['a card that has a file', true]] as const) {
+    it(`of a post to ${name} never leaves the card with a file that is gone, or a charge for a file it does not keep`, async () => {
+      let refused = 0;
+      for (let at = 1; ; at++) {
+        const s = setup();
+        if (first) await s.post('c1', [image('old')]);
+        s.log.writes.length = 0;
+        s.log.refuses = (_, n) => n === at;
+        const error = await s.post('c1', [image('new')], 'revised').then(() => undefined, (e: Error) => e);
+        if (s.log.writes.length < at) break;
+        s.log.refuses = () => false;
+        refused++;
+        assert.match(error?.message ?? 'no error', /the storage is full/, `write ${at}`);
+        await s.inbox.purge();
+        const saved = s.records.get<Card>('cards', 'c1')?.title === 'revised';
+        assert.deepEqual([[...s.files].sort(), s.waiting()], [s.listed().sort(), []], `write ${at}: ${s.log.writes[at - 1]}`);
+        assert.equal(s.inbox.uploads().used, ((first ? 1 : 0) + (saved ? 1 : 0)) * K, `write ${at}: ${s.log.writes[at - 1]}`);
+      }
+      assert.ok(refused > 3, `${refused} writes`);
+    });
+  }
+
+  it('of an answer never leaves it with an image that is gone, or a charge for an image it does not keep', async () => {
+    let refused = 0;
+    for (let at = 1; ; at++) {
+      const s = setup();
+      s.inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'q' });
+      s.log.writes.length = 0;
+      s.log.refuses = (_, n) => n === at;
+      const error = await s.inbox.answer('c1', { images: [image('one')] }).then(() => undefined, (e: Error) => e);
+      if (s.log.writes.length < at) break;
+      s.log.refuses = () => false;
+      refused++;
+      assert.match(error?.message ?? 'no error', /the storage is full/, `write ${at}`);
+      await s.inbox.purge();
+      const saved = s.records.get('answers', 'c1') !== undefined;
+      assert.deepEqual([[...s.files].sort(), s.waiting()], [s.listed().sort(), []], `write ${at}: ${s.log.writes[at - 1]}`);
+      assert.equal(s.inbox.uploads().used, saved ? K : 0, `write ${at}: ${s.log.writes[at - 1]}`);
+    }
+    assert.ok(refused > 2, `${refused} writes`);
+  });
+
+  it('of the list leaves a refused post its own reason, deletes its file and gives its bytes back', async () => {
+    const s = setup();
+    s.log.refuses = (what) => what.endsWith(LIST);
+    await assert.rejects(s.post('c1', [image('one')], ' '), /title/);
+    assert.deepEqual([s.files.size, s.inbox.uploads().used], [0, 0]);
+  });
+});
+
+describe('a file store that throws before it returns a promise', () => {
+  it('leaves the file to the next purge, as a delete that fails later does', async () => {
+    const s = setup();
+    const old = (await s.post('c1', [image('one')])).attachments![0]!.id!;
+    const { blobs } = s.inbox as unknown as { blobs: { delete: (key: string) => Promise<void> } };
+    const remove = blobs.delete;
+    blobs.delete = () => { throw new Error('no such bucket'); };
+    assert.equal((await s.post('c1', [], 'revised')).title, 'revised');
+    assert.deepEqual(s.waiting(), [old]);
+    s.log.writes.length = 0;
+    await s.inbox.purge();
+    assert.deepEqual(s.log.writes.filter((w) => w.endsWith(LIST)), [], 'a list that did not change is not written again');
+    blobs.delete = remove;
+    await s.inbox.purge();
+    assert.deepEqual([s.files.size, s.waiting()], [0, []]);
+  });
 });
 
 describe('a reset', () => {
@@ -242,11 +315,59 @@ describe('a purge of many cards', () => {
     assert.equal(s.files.size, 0);
   });
 
-  it('keeps the file of a card it listed and then kept, once there is room', async () => {
-    const s = setup({ storageLimitBytes: 60_000 });
-    for (let i = 0; i < 6; i++) { await s.inbox.postCardWithFiles(agent, { id: `c${i}`, agent: 's1', title: 'q', text: 'x'.repeat(5_000), attachments: [image('x')] }); s.advance(1_000); }
-    const { removed } = await s.inbox.purge();
-    assert.ok(removed > 0 && removed < 6, `removed ${removed}`);
+  it('deletes only the cards it needs to make room, oldest first, and reads no other', async () => {
+    // The first card takes the storage below 80% of its limit. The list of files to delete must not count against it.
+    const s = setup();
+    for (const id of ['c1', 'c2', 'c3', 'c4']) {
+      await s.post(id, Array.from({ length: 10 }, (_, i) => image(`${i}`)));
+      s.advance(1_000);
+    }
+    const inbox = s.start({ storageLimitBytes: ROOM_LIMIT });
+    const read: string[] = [];
+    const get = s.records.get.bind(s.records);
+    s.records.get = (collection, id) => { if (collection === 'cards' || collection === 'answers') read.push(`${collection} ${id}`); return get(collection, id); };
+    const purging = inbox.purge();
+    const before = [...read];
+    assert.deepEqual(await purging, { removed: 1 });
+    assert.deepEqual(inbox.state().cards.map((c) => c.id).sort(), ['c2', 'c3', 'c4']);
     assert.deepEqual([[...s.files].sort(), s.waiting()], [s.listed().sort(), []]);
+    assert.equal(s.records.get('meta', 'purge-continue'), undefined);
+    assert.deepEqual([...new Set(before.map((r) => r.split(' ')[1]))], ['c1']);
+    // Deleting a card reads it three times and its answer twice. Each of its ten files is then looked up once.
+    assert.deepEqual([before.filter((r) => r.startsWith('cards')).length, before.filter((r) => r.startsWith('answers')).length], [13, 2]);
+  });
+
+  it('does not count its list of files when it makes room, after a card past its 30 days', async () => {
+    const s = setup();
+    for (const id of ['c1', 'c2', 'c3', 'c4']) {
+      await s.post(id, Array.from({ length: 10 }, (_, i) => image(`${i}`)));
+      s.advance(id === 'c1' ? PURGE_AFTER_MS - 3_000 : 1_000);
+    }
+    const inbox = s.start({ storageLimitBytes: 4_900 });
+    assert.deepEqual(await inbox.purge(), { removed: 1 });
+    assert.deepEqual(inbox.state().cards.map((c) => c.id).sort(), ['c2', 'c3', 'c4']);
+  });
+
+  it('is over once there is room, however many cards it could delete', async () => {
+    const s = setup();
+    for (let i = 0; i < 101; i++) { await s.post(`c${i}`, []); s.advance(1_000); }
+    const inbox = s.start({ storageLimitBytes: Math.floor(s.records.bytes() / 0.8) - 10 });
+    assert.deepEqual(await inbox.purge(), { removed: 1 });
+    assert.equal(s.records.get('meta', 'purge-continue'), undefined);
+  });
+
+  it('forgets no file when a write fails while it makes room', async () => {
+    for (let at = 1; ; at++) {
+      const s = setup();
+      for (const id of ['c1', 'c2', 'c3']) { await s.post(id, [image('x')]); s.advance(1_000); }
+      s.log.writes.length = 0;
+      s.log.refuses = (_, n) => n === at;
+      const failed = await s.start({ storageLimitBytes: 100 }).purge().then(() => false, () => true);
+      if (s.log.writes.length < at) break;
+      s.log.refuses = () => false;
+      if (failed) assert.deepEqual([...s.files].filter((f) => !s.listed().includes(f) && !s.waiting().includes(f)), [], `write ${at}: ${s.log.writes[at - 1]}`);
+      await s.start().purge();
+      assert.deepEqual([[...s.files].sort(), s.waiting()], [s.listed().sort(), []], `write ${at}`);
+    }
   });
 });

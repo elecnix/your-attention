@@ -24,7 +24,7 @@ export interface Upload extends Omit<Attachment, 'id' | 'size' | 'url'> {
 export interface SavedUploads {
   /** One reference for each file, in the order given. */
   refs: Attachment[];
-  /** Delete the files and give their bytes back, for a write that cannot keep the references. */
+  /** Delete the files and give their bytes back, for a write that failed. It leaves files that a record lists already. */
   undo: () => Promise<void>;
 }
 
@@ -65,7 +65,11 @@ export class Uploads {
     if (charge) this.store.put('meta', UPLOADED, used + charge);
     const refs: Attachment[] = [];
     const undo = async (): Promise<void> => {
-      await this.discard(refs.map((f) => f.id ?? ''));
+      const ids = refs.map((f) => f.id ?? '');
+      // The record is saved when a write that comes after it fails. Its files and their charge stay then. One write saves
+      // the record with all of them, so it lists every file or none.
+      if (ids.some((id) => this.isListed(id))) return;
+      await this.discard(ids);
       this.store.put('meta', UPLOADED, Math.max(0, this.total().used - charge));
     };
     // Wait for every put, so a put that fails leaves none of the others behind. Each key is listed before its put starts.
@@ -87,7 +91,8 @@ export class Uploads {
    * while they are deleted loses none. Their bytes stay counted, since the limit is on what was ever stored. */
   async discard(ids: string[]): Promise<void> {
     if (!ids.length) return;
-    this.discardLater(ids);
+    // A storage that refuses the list must not hide why the caller deletes these files, so the deletes go ahead.
+    try { this.discardLater(ids); } catch { /* A file whose delete fails as well is then on no list. */ }
     await this.deleteListed(ids);
   }
 
@@ -102,12 +107,15 @@ export class Uploads {
 
   /** Delete every file on the list, except one that a record still lists: the change that was to delete the record
    * stopped, or kept it. That file comes off the list. Nothing awaits between this check and the deletes, and no record
-   * can start listing a file later, because a post may refer only to a file its card has now. */
-  async purge(): Promise<void> {
+   * can start listing a file later, because a post may refer only to a file its card has now.
+   *
+   * `more` names files of records that are gone, which the list should have but the storage may have refused. */
+  async purge(more: string[] = []): Promise<void> {
     const pending = this.pending();
-    const free = pending.filter((id) => !this.isListed(id));
-    if (free.length < pending.length) this.setPending(free);
-    await this.deleteListed(free);
+    const free = new Set([...new Set([...pending, ...more])].filter((id) => !this.isListed(id)));
+    const left = pending.filter((id) => free.has(id));
+    if (left.length < pending.length) this.setPending(left);
+    await this.deleteListed([...free]);
   }
 
   /** Delete files that are on the list, and take off it each one that went. */

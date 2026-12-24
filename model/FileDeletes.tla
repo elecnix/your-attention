@@ -2,12 +2,17 @@
 \* The files that no record lists any longer, and the list of the ones to delete.
 \*
 \* `purge`, `sweep` and `reset` (src/core/inbox.ts) list the files of the records they are about to
-\* delete, then delete those records. A purge may keep some of them, once it has made enough room.
+\* delete, then delete those records. A write that fails halfway keeps some of them.
 \* A post that replaces a file lists it, then writes the card without it. It then deletes that file
 \* alone (`discard` in src/core/uploads.ts), where a purge and a reset delete the whole list. Each
 \* delete awaits the store, so other changes run meanwhile. The inbox may stop at any step.
 \*
-\* With each constant TRUE, the model is the code.
+\* A purge that makes room deletes its cards first and lists their files after, in one step here
+\* (`MakesRoom`). That rests on a promise of the platform. Only the hosted inbox makes room, and a
+\* Durable Object saves writes with no `await` between them together or not at all ("Write
+\* coalescing" in Cloudflare's Rules of Durable Objects).
+\*
+\* With each constant TRUE, the model follows the code, apart from what the last list leaves out.
 \*   Reread      After its await, a call takes off the list only what it deleted. FALSE is the purge
 \*               from before sweeps added to the list: it wrote its own failures over the list, and
 \*               touched it only when it had failures to add or files to take out.
@@ -16,6 +21,8 @@
 \*   Checks      A purge leaves alone a file on the list that a record still lists, and takes it off.
 \*
 \* The model leaves out these things:
+\*   - Every write works. When the storage refuses the list, a file whose delete fails as well is lost.
+\*   - It never adds a file: no upload, no new card, and no id that a second card takes.
 \*   - Past a cap of 1,000 files, the code drops a file whose delete just failed.
 \*   - A stop during an upload or a refund leaves a file that no record or list has, and its charge.
 \*   - A locked inbox can't read a sent card, so a purge there takes its image for one no record
@@ -65,6 +72,15 @@ Deletes(c, gone) == /\ going # {}
                             /\ began' = [began EXCEPT ![c] = pending]
                     /\ UNCHANGED <<stored, pending>>
 
+\* A purge deletes cards to make room and lists their files, in one step.
+MakesRoom(gone) == /\ ListsFirst
+                   /\ going = {}
+                   /\ gone # {}
+                   /\ gone \subseteq listed
+                   /\ listed' = listed \ gone
+                   /\ pending' = pending \union gone
+                   /\ UNCHANGED <<stored, going, tried, began>>
+
 \* A post deletes the files it dropped. The model lets a call take any files that only the list has.
 Discards(c, fs) == /\ going = {}
                    /\ tried[c] = {}
@@ -104,6 +120,7 @@ Stops == /\ going' = {}
 
 Next == \/ \E fs \in SUBSET FILES : Picks(fs)
         \/ \E c \in CALLS : \E gone \in SUBSET FILES : Deletes(c, gone)
+        \/ \E gone \in SUBSET FILES : MakesRoom(gone)
         \/ \E c \in CALLS : \E fs \in SUBSET FILES : Discards(c, fs)
         \/ \E c \in CALLS : PurgeStarts(c)
         \/ \E c \in CALLS : \E failed \in SUBSET FILES : Ends(c, failed)

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { Inbox, InboxError } from '../../src/core/inbox.ts';
 import { MemoryBlobs, MemoryStorage } from '../../src/core/storage.ts';
-import { MIN_FILE_CHARGE } from '../../src/core/uploads.ts';
+import { MIN_FILE_CHARGE, Uploads } from '../../src/core/uploads.ts';
 import type { Attachment, NewAttachment } from '../../src/core/types.ts';
 import { agent } from './fixture.ts';
 
@@ -116,5 +116,15 @@ describe('the images of an answer past the size one answer takes', () => {
   it('hear of that limit before the lifetime one, and count as the charge does', async () => {
     const big = image(6 * 1024 * 1024);
     await assert.rejects(WAYS[1]!.save(setup(K), [big, big]), /an answer takes at most/);
+  });
+});
+
+describe('files handed to a purge because the storage refused to list them', () => {
+  it('are deleted, except one that a record still lists', async () => {
+    const blobs = new MemoryBlobs();
+    const gone: string[] = [];
+    blobs.delete = async (id) => { gone.push(id); };
+    await new Uploads(new MemoryStorage(), blobs, undefined, (id) => id === 'kept').purge(['kept', 'free']);
+    assert.deepEqual(gone, ['free']);
   });
 });
