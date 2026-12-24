@@ -83,7 +83,7 @@ test('a card stays unanswered while the person presses keys outside every field'
   await expect(page.locator('.approval-toggle')).toHaveAttribute('aria-pressed', 'true');
   // The page is idle past every activation of its own when the card takes the focus, and the person then presses keys.
   await page.waitForTimeout(9_000);
-  for (let i = 0; i < 35; i++) { await page.keyboard.press('x'); await page.waitForTimeout(200); }
+  for (let i = 0; i < 60; i++) { await page.keyboard.press('x'); await page.waitForTimeout(200); }
   expect(await answerOf('no-field')).toBeUndefined();
   expect(typed).toEqual([]);
 });

@@ -266,9 +266,9 @@ The page's own fields keep the keyboard while an HTML card shows. The page follo
 
 - **A field whose text acts or is a secret.** These are a PIN, a password, a secret, a one-time code or its key, a privileged action's password and an approval sentence. While one of them has the focus, the page takes the card's frame away and shows a line of the same height in its place. The frame loads again when the person leaves the field.
 - **Any other field, or a button reached by keyboard.** When the card's script takes the focus from one, the page removes the frame, returns the focus to the field and says so. **Show the page again** brings the card back and leaves the focus beside it, so the next Tab goes into the card. A revision brings it back too. The frame is also inert for five seconds after the person's last key or click there. A click in the card during that time leaves the field and does nothing in the card, and a line under the frame says to click again.
-- **No field in use.** When the card's script takes the focus, the page gives it back.
+- **No field in use.** When the card's script takes the focus, the page gives it back. A card whose script takes it five times within a second is removed as in the second rule.
 
-The page records for each card when its script last took the focus. A message from the frame meets that time as it meets a gesture of the page: it waits until five seconds after it, and goes only if a later click in the card keeps the page active. While the script still has the focus, the page refuses each message as `taken-focus`. Opening the card again keeps the record, and reloading the page clears it.
+The page records for each card when a key may last have gone to a focus its script took. A message from the frame meets that time as it meets a gesture of the page: it waits until five seconds after it, and goes only if a later click in the card keeps the page active. While the script still has the focus, the page refuses each message as `taken-focus`. Opening the card again keeps the record, and reloading the page clears it.
 
 The frame reports its form when it loads, and after each change, click and key. The page uses the last report for **Send answer** when the frame is away or removed, and fills the form with it when the frame loads again. A script's own state starts over.
 
