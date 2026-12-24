@@ -167,9 +167,10 @@ for (const [place, name, says] of [['Approve', 'Approve', true], ['the comment b
   test(`the stop message ${says ? 'says' : 'does not say'} that the focus is on Approve when it returns to ${place}`, async ({ page }) => {
     await openUntouched(page, MOVES, [{ pane: 'w6P:p2', text: 'Yes, push the tag.' }]);
     const target = says ? page.getByRole('button', { name, exact: true }) : page.getByRole('textbox', { name, exact: true });
+    // By keyboard from the control after it. The one before Approve is its sentence, which takes the frame away.
     await target.focus();
-    await page.keyboard.press('Shift+Tab');
     await page.keyboard.press('Tab');
+    await page.keyboard.press('Shift+Tab');
     await moveFocus(page);
     // An alert, so a screen reader says it although the focus is elsewhere.
     const message = page.getByRole('alert').filter({ hasText: 'What you typed is still here' });
