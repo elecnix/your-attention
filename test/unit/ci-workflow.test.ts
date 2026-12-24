@@ -129,6 +129,17 @@ describe('the macOS unit suite', () => {
   });
 });
 
+describe('the unit suite runs once in a locale other than the runners\' own', () => {
+  it('sets en_CA on the ubuntu test step alone, and stops there when Node did not take it', () => {
+    // A runner's default is en-US, so a test that expects its spelling of a time passes in CI and fails elsewhere (#677).
+    const unit = jobsRunning('test:unit')[0]![1];
+    const step = unit.split(/\n(?= {6}- )/).find((s) => s.includes('- name: unit tests\n')) ?? '';
+    assert.match(step, /\n {8}env:\n {10}LC_ALL: en_CA\.UTF-8\n/);
+    assert.equal(commands(CI).match(/^\s*(?:LC_ALL|LANG):/gm)?.length, 1, 'no job and no other step sets a locale');
+    assert.ok(step.indexOf("includes('p.m.')") > 0 && step.indexOf("includes('p.m.')") < step.indexOf('npm run test:unit'), 'the check runs before the tests');
+  });
+});
+
 describe('the secret age suites run on ubuntu and macOS rather than skipping', () => {
   const integration = jobsRunning('test:integration')[0]![1];
   const unit = jobsRunning('test:unit')[0]![1];
