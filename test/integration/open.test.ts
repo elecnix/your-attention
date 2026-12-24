@@ -140,6 +140,36 @@ describe('your-attention open', () => {
     }
   });
 
+  it('says that a browser took the sign-in link, and prints no address', { skip: process.platform === 'win32' }, async () => {
+    const { home, env } = sandbox();
+    const { child } = await startServe(env, home);
+    try {
+      const run = await runAsync(env, 'open');
+      assert.equal(run.status, 0, run.stderr);
+      assert.equal(run.stdout, 'A browser took the sign-in link.\n');
+    } finally {
+      await stopAndRemove(child, home);
+    }
+  });
+
+  it('says what it could not confirm when the minute ends, and exits 1', { skip: process.platform === 'win32' }, async () => {
+    const { home, env } = sandbox();
+    // A browser that starts and never connects.
+    for (const name of ['xdg-open', 'open']) fs.writeFileSync(path.join(home, 'bin', name), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    const { child } = await startServe(env, home);
+    try {
+      // The minute is shortened by code the test loads into the command, which no setting of the command can do.
+      const shorter = 'data:text/javascript,const real = globalThis.setTimeout; globalThis.setTimeout = (run, ms, ...rest) => real(run, ms === 60000 ? 500 : ms, ...rest);';
+      const run = await new Promise<{ status: number; stderr: string }>((resolve) => {
+        execFile(process.execPath, ['--import', shorter, ...CLI, 'open'], { env, encoding: 'utf8', timeout: 20_000 }, (err, _stdout, stderr) => resolve({ status: err ? Number((err as { code?: number }).code ?? -1) : 0, stderr }));
+      });
+      assert.equal(run.status, 1, run.stderr);
+      assert.equal(run.stderr, 'Could not confirm that a browser took the sign-in link within a minute. Run `your-attention open --link` and open the link it prints.\n');
+    } finally {
+      await stopAndRemove(child, home);
+    }
+  });
+
   it('keeps the published address when the inbox is bound to one interface', { skip: process.platform === 'win32' ? 'no network interface to bind here' : false }, async (t) => {
     const lan = lanOf();
     if (!lan) { t.skip('this machine has no network address to bind to'); return; }

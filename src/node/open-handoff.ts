@@ -237,5 +237,5 @@ export const HAND_OFF_ADVICE: Record<Exclude<HandOff, 'sent'>, string> = {
   unchecked: 'This computer cannot tell which user a local connection belongs to, so no browser was opened.',
   unopened: 'The browser could not be started.',
   refused: 'The request for the sign-in link could not be verified as yours, so it was refused.',
-  unfetched: 'No browser asked for the sign-in link in time.',
+  unfetched: 'Could not confirm that a browser took the sign-in link within a minute.',
 };

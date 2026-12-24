@@ -894,6 +894,8 @@ switch (command) {
       if (err && (process.platform !== 'win32' || typeof err.code === 'string')) failed();
     }), { onRefused: () => console.error(REFUSED) });
     if (handed !== 'sent') fail(`${HAND_OFF_ADVICE[handed]} ${byHand}`);
+    // Not "your browser": inside WSL, whose the connection is goes unchecked.
+    console.log('A browser took the sign-in link.');
     break;
   }
   case 'tui': {
