@@ -178,18 +178,19 @@ describe('the attachments of a card an agent sends', () => {
   it('take an https address, named by the agent or by the address, and typed by the agent or by the name', () => {
     assert.deepEqual(draftAttachments([
       { src: 'https://example.com/a%20b.png', alt: 'y'.repeat(301) },
-      { src: 'https://example.com/a', name: 'x/y.md' },
+      { src: 'https://example.com/a', name: 'x/y\\z\n.md' },
       { src: 'https://example.com/b.md', type: 'image/PNG' },
     ], [linked], undefined), [
       { url: 'https://example.com/a%20b.png', name: 'a b.png', type: 'image/png', alt: 'y'.repeat(300) },
-      { url: 'https://example.com/a', name: 'x_y.md', type: 'text/markdown', alt: undefined },
+      { url: 'https://example.com/a', name: 'x_y_z_.md', type: 'text/markdown', alt: undefined },
       { url: 'https://example.com/b.md', name: 'b.md', type: 'image/png', alt: undefined },
     ]);
   });
 
   it('refuse an entry that is no object, an address that is not https, a type and an address it cannot read, in that order', () => {
     const good = { src: 'https://example.com/a.png' };
-    refusal([good, null], /^attachment 2: must be an object with src$/);
+    for (const bad of [null, 'https://example.com/a.png']) refusal([good, bad], /^attachment 2: must be an object with src$/);
+    refusal([{ src: 'HTTPS://example.com/a.png' }], /^attachment 1: src must be an https URL/);
     refusal([{ src: 'http://', type: 'text/html' }], /^attachment 1: src must be an https URL, or a data: URL posted through postCardWithFiles$/);
     refusal([{ src: 'https://', type: 'text/html' }], /^attachment 1: type must be image\/png, image\/jpeg, image\/gif, image\/webp, application\/pdf, and the name/);
     refusal([{ src: 'https://', name: 'a.png' }], /^attachment 1: src is not a valid URL$/);

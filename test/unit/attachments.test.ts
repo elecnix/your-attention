@@ -107,6 +107,13 @@ describe('the attachments a card would store, read before it is sent', () => {
       { name: 'plan.md', type: 'text/markdown' },
       { name: 'asset', type: 'image/png' },
     ]);
+    assert.deepEqual(plannedAttachments([{ src: 'data:TEXT/HTML;base64,eA==', name: 'x' }]), [{ name: 'x', type: 'text/html' }]);
+  });
+
+  it('take a type from each extension the inbox knows', () => {
+    const types = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', pdf: 'application/pdf', md: 'text/markdown', markdown: 'text/markdown',
+      txt: 'text/plain', log: 'text/plain', csv: 'text/csv', json: 'application/json', html: 'text/html', htm: 'text/html' };
+    for (const [extension, type] of Object.entries(types)) assert.equal(namedAttachments([{ name: `a.${extension}` }])[0]?.type, type, extension);
   });
 
   it('take the type of their name when the stored type says nothing', () => {
@@ -141,6 +148,24 @@ describe('an attachment given by address', () => {
       assert.throws(() => inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'q', attachments: bad }), refused(400, 'attachment 2: src is not a valid URL'));
       await assert.rejects(post(bad), refused(400, 'attachment 2: src is not a valid URL'));
     }
+  });
+});
+
+describe('the id and the owner of a card', () => {
+  it('take an id of 80 characters and no longer, and make one for a post without one', async () => {
+    const { inbox, post } = setup();
+    const long = 'x'.repeat(80);
+    assert.equal(inbox.postCard(agent, { id: long, agent: 's1', title: 'q' }).id, long);
+    assert.throws(() => inbox.postCard(agent, { id: `${long}x`, agent: 's1', title: 'q' }), refused(400, NOT_AN_ID));
+    await assert.rejects(post([text('x')], { id: `${long}x` }), refused(400, NOT_AN_ID));
+    for (const id of ['', undefined]) assert.match((await post([text('x')], { id } as Partial<NewCard>)).id, /^[0-9a-f]+$/);
+  });
+
+  it('keep another client from claiming the card', () => {
+    const { inbox } = setup();
+    inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'q' });
+    assert.throws(() => inbox.claim(other, 'c1', 's2'), refused(403, 'another client owns this card'));
+    assert.equal(inbox.getCard('c1').agent, 's1');
   });
 });
 

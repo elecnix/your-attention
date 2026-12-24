@@ -6078,7 +6078,7 @@ function cardId(input: NewCard): string {
   return id;
 }
 
-/** Only the client that posted a card, or the owner, may change it. */
+/** Only the client that holds a card, or the owner, may post it again, close it or claim it. */
 function requireOwn(caller: Caller, card: Card): void {
   if (caller.role !== 'owner' && card.token !== caller.token) throw new InboxError(403, 'another client owns this card');
 }
