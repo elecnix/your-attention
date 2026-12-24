@@ -120,6 +120,26 @@ for (const name of ['Send answer', 'Skip for now', 'Forward', 'Hand over', 'Dism
   });
 }
 
+test('Enter and Space do not act on a check box or submit a form after the page stops a card', async ({ page }) => {
+  await openUntouched(page, MOVES);
+  for (const [field, key] of [['<input type="checkbox" id="mine">', 'Space'], ['<form><input id="mine"></form>', 'Enter']] as const) {
+    await page.evaluate((html) => {
+      document.querySelector('#holder')?.remove();
+      const holder = Object.assign(document.createElement('div'), { id: 'holder', innerHTML: html });
+      for (const type of ['change', 'submit']) holder.addEventListener(type, (e) => { e.preventDefault(); holder.dataset['acted'] = type; });
+      document.body.append(holder);
+    }, field);
+    await page.locator('#mine').focus();
+    await moveFocus(page);
+    await expect(page.locator('.html-stopped')).toBeVisible();
+    await page.keyboard.press(key);
+    expect(await page.locator('#holder').getAttribute('data-acted')).toBeNull();
+    await expect(group(page)).toBeFocused();
+    await page.getByRole('button', { name: 'Show the page again' }).click();
+    await htmlCardFrame(page);
+  }
+});
+
 test('the page says so when it takes the focus back from a card, and Tab then goes into the card', async ({ page }) => {
   const lines = await openUntouched(page, `${CARD}<input id=own><script>setTimeout(function () { document.getElementById('own').focus(); }, 6500);</script>`);
   await expect.poll(() => lines.includes('card focus own'), { timeout: 15_000 }).toBe(true);
