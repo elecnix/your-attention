@@ -88,6 +88,16 @@ test('a pick a revision removed does not come back after a reload, and the comme
   expect([answer?.values['choice'], answer?.comment, answer?.version]).toEqual([undefined, 'Today.', 2]);
 });
 
+test('the notice comes back after a reload, as the draft it guards does', async ({ page }) => {
+  await openCard(page, 'rv-reload', 'Tag it now?', { approvals: [approval] });
+  await page.locator('.focus-card textarea:not(.approval-text)').fill('Tag after lunch.');
+  await inbox.agent.post({ id: 'rv-reload', agent: 's-rv-reload', title: 'Tag it now?', text: 'The tag moved to v1.4.0.', approvals: [approval], priority: 'now' });
+  await expect(notice(page)).toHaveText(NOTICE);
+  await page.reload();
+  await page.locator('.q', { hasText: 'Tag it now?' }).click();
+  await expect(notice(page)).toHaveText(NOTICE);
+});
+
 test('Dismiss hides the notice and keeps the comment, and the next revision shows it again', async ({ page }) => {
   await openCard(page, 'rv-dismiss', 'Deploy now?', { approvals: [approval] });
   await page.locator('.focus-card textarea:not(.approval-text)').fill('Yes, but watch the queue.');

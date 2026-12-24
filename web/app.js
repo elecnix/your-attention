@@ -54,11 +54,17 @@ export function App() {
   // The version of each card at which the person began to answer it, by typing in it, picking an option or picking an approval. A revision
   // after that tells them above Send, until they send or dismiss the notice, which moves the mark to the version on show.
   // A ref, because a render in the middle of a keystroke would disturb the field: the revision that shows the notice
-  // renders the page anyway.
-  const begunAt = React.useRef({});
+  // renders the page anyway. The marks live in storage beside the drafts, so a reload for new page code, which brings
+  // the draft back, brings the notice back with it.
+  const begunAt = React.useRef((() => { try { return JSON.parse(store.get('begunAt') || '{}'); } catch { return {}; } })());
   const [, setDismissals] = React.useState(0);
-  const begin = (c) => { if (begunAt.current[c.id] === undefined) begunAt.current = { ...begunAt.current, [c.id]: c.version }; };
-  const dismissRevised = (c) => { begunAt.current = { ...begunAt.current, [c.id]: c.version }; setDismissals((n) => n + 1); };
+  const markBegun = (id, version) => {
+    const { [id]: _old, ...rest } = begunAt.current;
+    begunAt.current = version === undefined ? rest : { ...rest, [id]: version };
+    store.set('begunAt', JSON.stringify(begunAt.current));
+  };
+  const begin = (c) => { if (begunAt.current[c.id] === undefined) markBegun(c.id, c.version); };
+  const dismissRevised = (c) => { markBegun(c.id, c.version); setDismissals((n) => n + 1); };
   // The secrets the person unchecked on the card on screen, by card id: each goes with that card's answer as
   // `revokeSecrets`, and never on its own. The marks belong to one card, so opening another drops them.
   const [secretMarks, setSecretMarks] = React.useState({});
@@ -950,10 +956,10 @@ export function App() {
     if (!text.trim()) toggleApproval(c, i, false);
   };
   // Once the inbox has the answer, or the person let the card go, the edits leave this device. One that was not typed stays.
-  const forgetEdits = (id, answer) => changeEdits(({ [id]: edits, ...rest }) => {
+  const forgetEdits = (id, answer) => { if (begunAt.current[id] !== undefined) markBegun(id, undefined); return changeEdits(({ [id]: edits, ...rest }) => {
     const kept = Object.entries(edits || {}).filter(([i]) => answer?.approvalResults?.[i]?.error);
     return kept.length ? { ...rest, [id]: Object.fromEntries(kept) } : rest;
-  });
+  }); };
 
   // A secret the agent holds ends on a click, from a card already answered. The inbox records the end, and the agent's
   // stream tells the session, which finds the variable empty at its next command.
