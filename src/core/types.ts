@@ -28,6 +28,13 @@ export function tagLimit(settings: Pick<Settings, 'maxTagChars'> | undefined): n
   return typeof set === 'number' && Number.isInteger(set) && set >= MIN_TAG_CHARS && set <= MAX_TAG_CHARS_LIMIT ? set : DEFAULT_MAX_TAG_CHARS;
 }
 
+/** The longest agent id a card or a pin carries. */
+export const MAX_AGENT_CHARS = 80;
+/** The longest title a card carries, and a copy of one: a copy's title holds its prefix and the card's title together. */
+export const MAX_TITLE_CHARS = 300;
+/** The most the inbox keeps of the name an agent gives itself. */
+export const MAX_FROM_CHARS = 80;
+
 /** A card holds at most this many pull requests, whether it stores one or an array. */
 export const MAX_PULL_REQUESTS = 20;
 

@@ -22,10 +22,13 @@ import { GRANT_MAX_MS, type AccessGrant, type SecretQuery, type SecretSources, t
 import { endReason, endSecret, initialCeiling, isGrantValue, MAX_RETENTION_MS, newSecretId, noteOpened, sameSealed, secretInfo, secretLive, TOMBSTONE_MS } from './secret-records.ts';
 import { MAX_DIAGRAMS, bodyProblemsMessage, checkDiagrams, diagramMessage, findDiagrams, requireChecked, type CheckedDiagrams, type DiagramCheck } from './diagrams.ts';
 import { attachmentName, attachmentType, checkAttachmentCount, cleanName, namedAttachments, plannedAttachments, typeFromName } from './attachments.ts';
-import { draftAttachments, draftBody, draftHistory, draftTags, type Catalog, type RequestKind } from './intake.ts';
+import { cardHeading, checkFields, draftAttachments, draftBody, draftCard, draftTags, patchRequest, type Catalog, type RequestKind } from './intake.ts';
+import { cleanOrigin, connectionOrigin } from './origin.ts';
+import { checkPullRequests } from './pull-requests.ts';
+import { seriesOf } from './series.ts';
 import { checkTagSide, keptTagFrom, mergeDefaultTags, PRIORITY_TAG, priorityTagMessage, tagObject } from './tags.ts';
-import { BUILTIN_WIDGETS, placementMessage, placementsIn, respond, type WidgetSource } from './widgets.ts';
-import { WAITING_STATES, cardState, isWaiting, recipient } from './card-state.ts';
+import { BUILTIN_WIDGETS, respond, type WidgetSource } from './widgets.ts';
+import { WAITING_STATES, cardState, hadReached, isWaiting, recipient } from './card-state.ts';
 import { clockOf, earlier, LiveIndexStorage, revokedUnannounced, type LiveCard, type LiveClock } from './live.ts';
 import { PinLock } from './pin.ts';
 import { PasskeyLock } from './passkey.ts';
@@ -36,12 +39,12 @@ import { MemoryBlobs, type BlobStore, type Storage } from './storage.ts';
 import { cleanTags, publicMove, SummarizedStorage, tagText, type AnswerSummary, type CardSummary, type ClearedCard } from './summary.ts';
 import { Usage } from './telemetry.ts';
 import { generateVapid, sendPush, b64urlDecode, type Vapid } from './webpush.ts';
-import { DEFAULT_MAX_TAG_CHARS, MAX_PULL_REQUESTS, MAX_TAG_CHARS_LIMIT, MAX_TAGS, MIN_TAG_CHARS, RESUME_MODES, STREAM_VERSION, tagLimit } from './types.ts';
+import { DEFAULT_MAX_TAG_CHARS, MAX_AGENT_CHARS, MAX_TAG_CHARS_LIMIT, MAX_TAGS, MAX_TITLE_CHARS, MIN_TAG_CHARS, RESUME_MODES, STREAM_VERSION, tagLimit } from './types.ts';
 import { GUIDANCE_BASELINE_VERSION, GUIDANCE_CHANGES, planRelease, type GuidanceChange } from './guidance-changes.ts';
 import { UNKNOWN_BUILD, type Build, type InboxKind } from './version.ts';
 import type {
-  Reassignment, AgentEvent, GuidanceQueued, GuidanceWoken, AnchoredComment, Answer, RemarkBlock, RemarkPlace, AnswerEvent, AskQuestion, Broadcast, Card, CardGuidance, CardState, CloseKind, DefaultTag, DefaultTags, DefaultTagsWrite, Delivery, Draft, ForwardedAnswer, Guidance, GuidanceEdit, NewCard, Origin, PageEvent, Pairing, Presence,
-  Attachment, NewAttachment, OutboxEntry, OutboxLiveness, SentClose, SentSummary, SentImage, Option, PersonPresence, Pin, PinChange, PresenceOrigin, PriorityLevel, PublicSubscription, PullRequest, RequireCardInput, RequireCardSettings, ResumeMode, Role, SentCard, Settings, Subscription, TagCount, Template, Token, CardKind, SpawnerRow, SpawnerSeen, StartRequest, StartView, StartWhy,
+  Reassignment, AgentEvent, GuidanceQueued, GuidanceWoken, AnchoredComment, Answer, RemarkBlock, RemarkPlace, AnswerEvent, Broadcast, Card, CardGuidance, CardState, CloseKind, DefaultTag, DefaultTags, DefaultTagsWrite, Delivery, Draft, ForwardedAnswer, Guidance, GuidanceEdit, NewCard, PageEvent, Pairing, Presence,
+  Attachment, NewAttachment, OutboxEntry, OutboxLiveness, SentClose, SentSummary, PersonPresence, Pin, PinChange, PriorityLevel, PublicSubscription, PullRequest, RequireCardInput, RequireCardSettings, ResumeMode, Role, SentCard, Settings, Subscription, TagCount, Template, Token, SpawnerRow, SpawnerSeen, StartRequest, StartView, StartWhy,
   FeedbackFinding, FeedbackVerdict, LateAnswer, OpenCards, Sealed, TriageFeedback, TriagePushback, SecretInfo, SecretRecord, CardReplace, ReturnNotice,
 } from './types.ts';
 
@@ -478,7 +481,6 @@ export const MAX_CARD_BYTES = 256 * 1024;
  * title and text again, so twice that covers the most a post adds. */
 const STORAGE_POST_BYTES = 2 * MAX_CARD_BYTES;
 export const MAX_SOURCE_BYTES = 64 * 1024;
-export const MAX_FROM_CHARS = 80;
 export const MAX_VERSIONS = 50;
 export const MAX_WEBHOOKS = 5;
 export const MAX_SUBSCRIPTIONS = 20;
@@ -497,7 +499,6 @@ const RESERVED_HEADER = /^(content-type|content-length|host|transfer-encoding|co
 /** The pins one inbox keeps: a tag key or value follows the inbox's `maxTagChars`, as in the card's summary, and an
  * agent id is at most 80 characters, as a card's agent is. */
 export const MAX_PINS = 20;
-export const MAX_AGENT_CHARS = 80;
 /** Why an answer cannot go with a card to another agent: a field on it acts for the session that posted the card. */
 export const ANSWER_STAYS = 'Send this answer first: it holds a field only the agent that asked can use.';
 
@@ -506,8 +507,6 @@ export type AnswerInput = { values?: Record<string, unknown>; comment?: string; 
 
 /** The longest reason a reassignment keeps, such as `fix-login retired`. */
 export const MAX_REASSIGN_WHY = 200;
-/** The longest title a card carries, and a copy of one: a copy's title holds its prefix and the card's title together. */
-export const MAX_TITLE_CHARS = 300;
 /** The longest note a forward or a hand-over carries, which the page's dialogs cap at the same length. */
 export const MAX_NOTE = 2000;
 /** Why a card the person handed over changed hands, which the card keeps in place of a retirement. */
@@ -592,21 +591,6 @@ export const HELD_STATE = 'held';
 export const HELD_CLEARED_REASON = 'no session read the answer';
 /** The longest outcome the owner records when they handle an outbox entry. */
 export const MAX_HANDLED_OUTCOME_CHARS = 300;
-/** What a series is: the stable name every run of one recurring job shares. */
-const SERIES_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
-
-/** Whether a name is a series. */
-export function validSeries(v: string): boolean {
-  return SERIES_PATTERN.test(v);
-}
-
-/** A series a post or a stream names, checked, or undefined when it names none. */
-export function seriesOf(v: unknown): string | undefined {
-  if (v === undefined || v === null) return undefined;
-  if (typeof v !== 'string' || !SERIES_PATTERN.test(v)) throw new InboxError(400, 'series must be 1 to 64 letters, digits, dashes or underscores');
-  return v;
-}
-
 export interface LinkedCard { title: string; preview?: string; archivedAt?: number; outcome: LinkOutcome }
 
 export function linkOutcome(card: Pick<Card, 'closed' | 'triage'>, answer: Pick<Answer, 'savedAt' | 'readAt' | 'deliveredAt'> | undefined): LinkOutcome {
@@ -1188,25 +1172,13 @@ export class Inbox {
    * `opts.revise` marks a patch, which edits one field and keeps the tags the card already carries. */
   postCard(caller: Caller, input: NewCard, storedFiles?: Set<string>, checked?: CheckedDiagrams, prepared?: Map<Capability, unknown>, opts: { revise?: boolean; client?: boolean } = {}): Card {
     if (!input || typeof input !== 'object') throw new InboxError(400, 'card must be an object');
-    const title = String(input.title ?? '').trim();
-    if (!title) throw new InboxError(400, 'title is required');
-    const agent = String(input.agent ?? '').trim();
-    if (!agent) throw new InboxError(400, 'agent is required');
-    if (agent.length > MAX_AGENT_CHARS) throw new InboxError(400, `agent must be at most ${MAX_AGENT_CHARS} characters`);
-    if (title.length > MAX_TITLE_CHARS) throw new InboxError(400, `title must be at most ${MAX_TITLE_CHARS} characters`);
+    const { title, agent } = cardHeading(input);
     if (agent === SYSTEM_AGENT && caller.token !== '') throw new InboxError(403, 'the system agent is reserved');
     this.makeRoom(input.id);
     const levels = this.priorities();
     const priority = input.priority ?? (levels.some((l) => l.id === 'soon') ? 'soon' : levels[0]?.id ?? 'soon');
     if (!levels.some((l) => l.id === priority)) throw new InboxError(400, `priority must be one of ${levels.map((l) => l.id).join(', ')}`);
-    if (input.rating !== undefined && !(Number.isInteger(input.rating) && input.rating >= 1 && input.rating <= 5)) throw new InboxError(400, 'rating must be 1 to 5');
-    if (input.secretMaxAge !== undefined && !(Number.isInteger(input.secretMaxAge) && input.secretMaxAge > 0)) throw new InboxError(400, 'secretMaxAge must be a whole number of milliseconds above 0');
-    if (!input.multiple && Array.isArray(input.options) && input.options.filter((o) => o?.recommended === true).length > 1) throw new InboxError(400, 'a card without multiple takes at most one recommended option');
-    checkQuestions(input.questions);
-    checkPlacements(input, input.kind ?? 'ask');
-    // The pull requests the card is about, as the caller gives them: one object or an array. Stored as given, so a reader
-    // sees which shape it has; a repost without the field leaves the card without one, as a repost of its text does.
-    const pullRequests = input.pullRequests === undefined ? undefined : checkPullRequests(input.pullRequests);
+    const pullRequests = checkFields(input);
     const id = cardId(input);
 
     const kind = input.kind ?? 'ask';
@@ -1228,14 +1200,13 @@ export class Inbox {
     // A revision names the session it revises for. The credential is the boundary, and every session on one machine
     // shares it, so this only stops a call that sent the id of another session's card.
     if (before && caller.role !== 'owner' && caller.token !== '' && agent !== before.agent) throw new InboxError(409, SESSION_REFUSAL(id, before.agent, agent));
-    // A card that carries an answer or a draft already names an option by its label. An id derived now would leave
-    // that pick pointing at no option, so the card keeps its options as they are.
-    const picked = !!this.store.get<Answer>('answers', id) || !!before?.closed?.draft;
+    const answered = !!this.store.get<Answer>('answers', id);
     this.requireMachine(input);
     // The widget record is settled here, before the hook call that reads the card goes out, so triage receives the record
     // that the person's card shows.
     const request: RequestKind = opts.revise === true ? 'patch' : 'post';
-    const { body, template, widgets, responses } = draftBody({ kind: request, body: input.body, template: input.template }, before, this.catalog);
+    const content = draftBody({ kind: request, body: input.body, template: input.template }, before, this.catalog);
+    const { body } = content;
     const secrets = body === undefined ? [] : secretInputs(String(body));
     if (body !== undefined && secrets.length) this.checkCandidates(String(body), before?.body);
     const privileged = body === undefined ? [] : this.checkPrivileged(privilegedActions(String(body)), secrets);
@@ -1246,71 +1217,8 @@ export class Inbox {
     const bodyProblems = body === undefined || !this.checkBody || this.clientChecks ? [] : this.checkBody(String(body), namedAttachments(attachments ?? []));
     if (bodyProblems.length) throw new InboxError(400, bodyProblemsMessage(bodyProblems));
     // The tags are checked here, after the body and the attachments, so a post with two faults hears of those first.
-    const { tags, tagFrom } = draftTags({ kind: request, tags: input.tags }, before, caller.token === '' || kind === 'system' ? undefined : { defaults: this.tagValues(caller.token, agent), limit: this.maxTagChars(), level: priority });
-    const card: Card = {
-      id,
-      agent,
-      token: before?.token ?? caller.token,
-      kind,
-      title,
-      text: input.text,
-      recommendation: input.recommendation,
-      body,
-      options: picked ? withKeptOptionIds(input.options, before) : withOptionIds(input.options),
-      multiple: input.multiple,
-      questions: input.questions,
-      approvals: input.approvals,
-      dialog: input.dialog === true ? true : undefined,
-      screen: input.screen,
-      secret: kind === 'secret' ? before?.secret : undefined,
-      secrets: secrets.length ? secrets : undefined,
-      privileged: privileged.length ? privileged : undefined,
-      otp: otp.length ? otp : undefined,
-      otpHolder: otp.length ? this.otpKeys?.holder : undefined,
-      html: input.html,
-      attachments,
-      template,
-      widgets,
-      responses,
-      priority,
-      // The card that answers the inbox's ask is marked as it is stored, like its priority, and a later patch keeps it.
-      asked: input.asked === true ? true : undefined,
-      status: input.status ?? before?.status,
-      expiresAt: input.expiresAt,
-      rating: input.rating,
-      // The inbox holds a typed value's record to the same 24 hours it holds any grant to. A revision that leaves it out
-      // keeps the card's, since the session that holds the key set it.
-      secretMaxAge: input.secretMaxAge === undefined ? before?.secretMaxAge : Math.min(input.secretMaxAge, GRANT_MAX_MS),
-      triage: before?.triage,
-      pushback: before?.pushback,
-      history: draftHistory(before),
-      broadcast: before?.broadcast,
-      pushed: before ? hadReached(before) || undefined : undefined,
-      origin: cleanOrigin(input.origin),
-      from: input.from === undefined || input.from === null ? undefined : String(input.from).trim().slice(0, MAX_FROM_CHARS) || undefined,
-      // A revision that names no series keeps the one the card was posted under, so the next run still finds it.
-      ...(seriesOf(input.series) ?? before?.series ? { series: seriesOf(input.series) ?? before?.series } : {}),
-      tags,
-      tagFrom,
-      pullRequests,
-      follows: input.follows ?? before?.follows,
-      followedBy: before?.followedBy,
-      deliver: input.deliver ?? 'stream',
-      version: (before?.version ?? 0) + 1,
-      createdAt: before?.createdAt ?? now,
-      updatedAt: now,
-      // A card triage sent back opens again when the agent revises it.
-      closed: before?.closed?.kind === 'returned' ? undefined : before?.closed,
-      replies: before?.replies ?? [],
-      // A revision changes what the card asks, never who holds it: the record of each change of hands stays, with the
-      // notice an agent that lost the card has not acknowledged.
-      ...(before?.reassignedFrom ? { reassignedFrom: before.reassignedFrom } : {}),
-      // A revision reopens a returned card, and the verdicts still belong to their returns: the notices go with it, so each
-      // session hears its own and can clear it, whatever the new body says. A notice a session already read stays where it
-      // is too, with its `readAt`, which is what keeps `sendReturns` from sending it again after a revision and keeps a
-      // retried acknowledgment from finding no notice at all.
-      ...(before?.returnNotices?.length ? { returnNotices: before.returnNotices } : {}),
-    };
+    const tags = draftTags({ kind: request, tags: input.tags }, before, caller.token === '' || kind === 'system' ? undefined : { defaults: this.tagValues(caller.token, agent), limit: this.maxTagChars(), level: priority });
+    const card = draftCard({ ...input, title, agent, pullRequests }, before, { id, token: caller.token, now, priority, answered, otpHolder: this.otpKeys?.holder }, { ...content, attachments, ...tags, secrets, privileged, otp });
     // Each capability checks its part of the card, and keeps it in its stored form.
     for (const c of this.capabilities) c.fields(card, { before, prepared: prepared?.get(c) });
     // The inbox's own system cards quote an agent's words, such as proposed guidance, and the page shows a diagram there as its source.
@@ -2411,7 +2319,7 @@ export class Inbox {
       }
       text = text.replace(old, () => String(e.new ?? ''));
     }
-    const { token: _t, version: _v, createdAt: _c, updatedAt: _u, closed: _cl, replies: _r, history: _h, triage: _tr, followedBy: _fb, broadcast: _b, template: _tp, attachments: _a, widgets: _w, responses: _rs, ...rest } = card;
+    const rest = patchRequest(card);
     // Absent leaves the card's pullRequests, which rest carries; null or an empty array clears it; anything else replaces it.
     const nextPullRequests = hasField
       ? (pullRequests === null || (Array.isArray(pullRequests) && !pullRequests.length) ? undefined : checkPullRequests(pullRequests))
@@ -6147,81 +6055,6 @@ function removePriorityTags(store: Storage): void {
   store.put('meta', 'priority-tag-removed', true);
 }
 
-/**
- * Each option with an id, as a stored card always carries one. `card_post` documents an option as `{label, description,
- * recommended}` and an agent may also post a plain label, so the inbox derives an id from the label when the post has
- * none: the label in lowercase, each run of other characters as one dash, and a number when two options share a label.
- * An id the agent gave stays as it is, and a derived id steps around every id the card already carries, so the ids
- * are unique. A card that carries an answer or a draft gets none: its pick names a label.
- */
-/**
- * The same options for a card that carries an answer or a draft, which keeps the identity its pick names. No id is
- * derived here, and an option whose label a stored option had keeps that option's id, so a re-post that resends the
- * labels keeps the pick resolving.
- */
-function withKeptOptionIds(options: Option[] | undefined, before: Card | undefined): Option[] | undefined {
-  if (!Array.isArray(options) || !before?.options) return options;
-  const byLabel = new Map(before.options.filter((o) => o && typeof o.id === 'string' && o.id).map((o) => [o.label, o.id!]));
-  return options.map((o) => {
-    if (!o || typeof o !== 'object' || (typeof o.id === 'string' && o.id)) return o;
-    const id = byLabel.get(o.label);
-    return id ? { ...o, id } : o;
-  });
-}
-
-function withOptionIds(options: Option[] | undefined): Option[] | undefined {
-  if (!Array.isArray(options)) return options;
-  const taken = new Set<string>();
-  for (const o of options) if (o && typeof o === 'object' && typeof o.id === 'string' && o.id) taken.add(o.id);
-  return options.map((o, i) => {
-    if (!o || typeof o !== 'object' || (typeof o.id === 'string' && o.id)) return o;
-    const label = typeof o.label === 'string' ? o.label : '';
-    const base = (label.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).join('-').slice(0, 60) || `option-${index(i)}`;
-    let id = base;
-    for (let n = 2; taken.has(id); n++) id = `${base}-${n}`;
-    taken.add(id);
-    return { ...o, id };
-  });
-}
-
-/** The page draws each question from these fields, and the answer picks an option by its label, so two options with one label could not be told apart. */
-function checkQuestions(questions: unknown): void {
-  if (questions === undefined) return;
-  if (!Array.isArray(questions)) throw new InboxError(400, 'questions must be a list of {question, text, options, multiSelect}');
-  questions.forEach((q: Partial<AskQuestion> | null, i) => {
-    const at = `question ${index(i)}`;
-    if (!q || typeof q !== 'object' || typeof q.question !== 'string' || !q.question.trim()) throw new InboxError(400, `${at}: question must be a non-empty string`);
-    if (q.text !== undefined && typeof q.text !== 'string') throw new InboxError(400, `${at}: text must be a string`);
-    if (q.options === undefined) return;
-    if (!Array.isArray(q.options)) throw new InboxError(400, `${at}: options must be a list of {label, description, recommended}`);
-    const labels = new Set<string>();
-    for (const o of q.options) {
-      if (!o || typeof o !== 'object' || typeof o.label !== 'string') throw new InboxError(400, `${at}: each option needs a label`);
-      if (labels.has(o.label)) throw new InboxError(400, `${at}: two options have the label ${o.label}`);
-      labels.add(o.label);
-    }
-    if (!q.multiSelect && q.options.filter((o) => o.recommended === true).length > 1) throw new InboxError(400, `${at}: a question without multiSelect takes at most one recommended option`);
-  });
-}
-
-/** The page draws the title, the text, the recommendation and a question's words as prose, and fills a widget only
- * where it draws OpenUI Lang, which is the body. So a card that places a widget in one of them is refused here, since
- * the line would show as text and the person would see no field for it, as a secret asked for this way gets. The rule
- * covers what an agent posts, as the diagram check does: the inbox's own system cards quote an agent's words, such as a
- * guidance proposal that keeps the proposed text in the card, and the person decides on that quote. */
-function checkPlacements(input: NewCard, kind: CardKind): void {
-  if (kind === 'system') return;
-  const fields: [string, unknown][] = [['title', input.title], ['text', input.text], ['recommendation', input.recommendation]];
-  for (const [i, q] of (Array.isArray(input.questions) ? input.questions : []).entries()) {
-    if (!q || typeof q !== 'object') continue;
-    fields.push([`question ${index(i)}`, q.question], [`question ${index(i)}'s text`, q.text]);
-  }
-  for (const [field, value] of fields) {
-    const placements = placementsIn(value);
-    if (placements.length) throw new InboxError(400, placementMessage(field, placements));
-  }
-}
-
 /** A cursor is where the next page starts in the matched list, encoded so a caller treats it as opaque. */
 function writeCursor(offset: number): string {
   return btoa(String(offset));
@@ -6507,66 +6340,6 @@ function quote(text: string): string {
   return text ? text.split('\n').map((l) => `> ${l}`).join('\n') : '_(nothing)_';
 }
 
-const ORIGIN_FIELDS = ['harness', 'session', 'name', 'handle', 'host', 'machine', 'cwd', 'herdrPane', 'herdrWorkspace', 'herdrTab'] as const;
-
-/** The origin fields a presence row keeps: what labels a session on a card, what opens its pane, and the workspace the
- * Agents section groups it by. The tab label stays a card's, since the list groups by the workspace alone. */
-const PRESENCE_ORIGIN_FIELDS = ['harness', 'session', 'name', 'handle', 'host', 'machine', 'herdrPane', 'herdrWorkspace'] as const;
-
-/** One pull request an agent names on a card: the owner, the repo and the number, and nothing else. The identifier is
- * all the inbox keeps, because GitHub holds the title, the address and the state, and they go stale here. */
-function checkPullRequest(raw: unknown, at: string): PullRequest {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new InboxError(400, `${at} must be an object with owner, repo and number`);
-  const extra = Object.keys(raw as object).filter((k) => k !== 'owner' && k !== 'repo' && k !== 'number');
-  if (extra.length) throw new InboxError(400, `${at} takes only owner, repo and number, and names ${extra.join(', ')}`);
-  const fields = raw as Record<string, unknown>;
-  for (const key of ['owner', 'repo'] as const) {
-    const v = fields[key];
-    if (typeof v !== 'string' || !/^[\w.-]{1,100}$/.test(v)) throw new InboxError(400, `${at}.${key} must be 1 to 100 letters, digits, dots, dashes or underscores`);
-  }
-  const number = fields['number'];
-  if (!Number.isInteger(number) || (number as number) < 1) throw new InboxError(400, `${at}.number must be a positive whole number`);
-  return { owner: fields['owner'] as string, repo: fields['repo'] as string, number: number as number };
-}
-
-/** The pullRequests field as a card post gives it: one object, or an array of 1 to 20. The shape is stored as given, so
- * a reader sees whether the card names one pull request or several. An empty array or object names nothing, and is a 400. */
-function checkPullRequests(raw: unknown): PullRequest | PullRequest[] {
-  if (Array.isArray(raw)) {
-    if (!raw.length) throw new InboxError(400, `pullRequests must name 1 to ${MAX_PULL_REQUESTS} pull requests, and the array is empty`);
-    if (raw.length > MAX_PULL_REQUESTS) throw new InboxError(400, `pullRequests takes at most ${MAX_PULL_REQUESTS} pull requests, and this list has ${raw.length}`);
-    return raw.map((r, i) => checkPullRequest(r, `pullRequests[${i}]`));
-  }
-  return checkPullRequest(raw, 'pullRequests');
-}
-
-/** The origin fields the page knows, each a string of at most 200 characters. */
-function cleanOrigin(origin: unknown): Origin | undefined {
-  if (!origin || typeof origin !== 'object') return undefined;
-  const out: Origin = {};
-  for (const k of ORIGIN_FIELDS) {
-    const v = (origin as Record<string, unknown>)[k];
-    if (v !== undefined && v !== null && v !== '') out[k] = String(v).slice(0, 200);
-  }
-  // The protocol names a machine by its short name; a client that reports the
-  // full `.local` name must still match a spawner that paired for the short
-  // one, so the origin keeps the short form.
-  if (out.host) out.host = shortHostName(out.host);
-  return Object.keys(out).length ? out : undefined;
-}
-
-/** The origin a connection reports, as its presence row keeps it: the fields that label the session and open its pane. */
-export function connectionOrigin(origin: unknown): PresenceOrigin | undefined {
-  if (!origin || typeof origin !== 'object') return undefined;
-  const out: PresenceOrigin = {};
-  for (const k of PRESENCE_ORIGIN_FIELDS) {
-    const v = (origin as Record<string, unknown>)[k];
-    if (v !== undefined && v !== null && v !== '') out[k] = String(v).slice(0, 200);
-  }
-  if (out.host) out.host = shortHostName(out.host);
-  return Object.keys(out).length ? out : undefined;
-}
-
 function decodeDataUrl(i: number, f: NewAttachment): { type: string; bytes: Uint8Array<ArrayBuffer> } {
   const m = /^data:([\w.+-]+\/[\w.+-]+)(?:;[\w=.+-]+)*;base64,([A-Za-z0-9+/=\s]+)$/.exec(String(f.src));
   if (!m) throw new InboxError(400, `attachment ${i + 1}: src must be an https URL or a base64 data: URL`);
@@ -6705,14 +6478,6 @@ export function publicCard(card: Card): Card {
 export function publicPresence(p: Presence): Presence {
   const { token: _token, ...rest } = p;
   return rest;
-}
-
-/** Whether the person already had this card, so a revision of it never pushes. A card stored before pushes existed has no
- * mark, and the person had it, unless triage still screens it, holds it or sent it back. */
-function hadReached(card: Card): boolean {
-  if (card.pushed) return true;
-  const t = card.triage?.state;
-  return t !== 'pending' && t !== 'held' && t !== 'returned' && card.closed?.kind !== 'returned';
 }
 
 /** The stored lines that share the most words with a text that matched nothing, so an error can name what is there. */
