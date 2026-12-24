@@ -2,7 +2,7 @@
 // an address answers with is in attachment-type.ts.
 import { statedAttachmentType } from './attachment-type.ts';
 import { InboxError } from './errors.ts';
-import type { NewAttachment } from './types.ts';
+import type { Attachment, NewAttachment } from './types.ts';
 
 const MAX_ATTACHMENTS = 10;
 
@@ -18,6 +18,15 @@ export function checkAttachmentCount(files: unknown): asserts files is NewAttach
   if (!Array.isArray(files) || files.length > MAX_ATTACHMENTS) throw new InboxError(400, `a card takes at most ${MAX_ATTACHMENTS} attachments`);
 }
 
+/** The file a `ref` stands for: one the card has, as the card stores it, or one of `uploaded`. A post and a preview
+ * refuse any other in the same words. */
+export function refAttachment(ref: Attachment, at: string, stored: Attachment[] | undefined, uploaded?: ReadonlySet<string>): Attachment {
+  const kept = stored?.find((a) => a.id !== undefined && a.id === ref.id);
+  if (kept) return kept;
+  if (ref.id && uploaded?.has(ref.id)) return ref;
+  throw new InboxError(400, `${at}: ref must name a file this card already has`);
+}
+
 /** The name an agent gives a file, with no path or control characters, or nothing when it gives none. */
 export function cleanName(name: unknown): string {
   return name ? String(name).replace(/[\\/\x00-\x1f]/g, '_').slice(0, 120) : '';
@@ -31,10 +40,10 @@ export function attachmentName(src: string): string {
 
 /** The attachments a post would store, by name and type, as far as the card alone says: a client reads them before it
  * sends the card, and the inbox asks an address nothing, so an address with no type or extension reads as no picture. */
-export function plannedAttachments(files: NewAttachment[]): { name: string; type: string }[] {
+export function plannedAttachments(files: NewAttachment[], stored?: Attachment[]): { name: string; type: string }[] {
   return files.flatMap((f, i) => {
     if (!f || typeof f !== 'object') return [];
-    if (f.ref) return [f.ref];
+    if (f.ref) return [refAttachment(f.ref, `attachment ${i + 1}`, stored)];
     const src = String(f.src ?? '');
     let name = cleanName(f.name);
     if (!name) {

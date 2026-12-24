@@ -1305,7 +1305,7 @@ An inbox built with `uploadLimitBytes` counts the bytes of every file it stores 
 
 A file the blob store no longer has, such as one R2 deleted after 30 days, answers 410. The card still lists it. An inbox built with `attachmentReadsPerDay` serves each client that many files a day and answers 429 after, before it reads the file.
 
-A card's attachment may carry a `ref` only to a file the card already has, so a client keeps its files when it reposts a card. A `ref` to any other file is refused with 400.
+A card's attachment may carry a `ref` only to a file the card already has, so a client keeps its files when it reposts a card. A `ref` to any other file is refused with 400, by a post and by its preview in the same words.
 
 ## Size limits
 
