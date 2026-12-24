@@ -56,9 +56,9 @@ const maxCard = (id: string) => ({ id, agent: 'budget', title: `Card ${id}`, tex
 const TAG_CHARS = 100;
 
 type Run = { prepare?: () => Promise<void>; run: () => Promise<Response> };
-export type Path = { name: string; setup: () => Promise<Run> };
+type Path = { name: string; setup: () => Promise<Run> };
 
-export const PATHS: Path[] = [
+const PATHS: Path[] = [
   { name: 'POST /v1/cards, a card at the 256 KB limit', setup: async () => {
     const h = await hosted();
     let n = 0;
@@ -193,7 +193,7 @@ if (process.argv[2] !== undefined) {
   console.log(`CPU time per request, budget ${BUDGET_MS} ms (Workers Free plan). First request in a fresh process, then the warm median of ${RUNS}.`);
   for (const [i, path] of PATHS.entries()) {
     const child = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', import.meta.filename, String(i)], { encoding: 'utf8' });
-    if (child.status !== 0) { console.log(`${path.name}: failed: ${child.stderr.trim()}`); over = true; continue; }
+    if (child.status !== 0) { console.log(`${path.name}: failed: ${child.stderr.trim() || child.error?.message || `the process ended with ${child.signal ?? child.status}`}`); over = true; continue; }
     const { first, median } = JSON.parse(child.stdout) as { first: number; median: number };
     const fits = median <= BUDGET_MS;
     over ||= !fits;
