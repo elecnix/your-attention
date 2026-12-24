@@ -205,15 +205,18 @@ test('after a patch of the pull requests, approving again asks for no passkey an
   expect([r?.version, r?.typedDigest]).toEqual([2, r?.digest]);
 });
 
-/** Hold every passkey prompt open until `finish`, which lets the virtual authenticator answer, as a person who takes their time. */
-const holdPrompt = async (page: Page) => {
-  await page.evaluate(() => {
+const CHANGED = 'you changed the answer while its passkey prompt was open';
+const FAR = { id: 'far', agent: 's-far', title: 'Push from far-box?', priority: 'now' as const, origin: { harness: 'claude' as const, session: 's-far', host: 'far-box' }, approvals: [{ pane: PANE, text: ASKED }] };
+/** Hold every passkey prompt open until `finish`, which lets the virtual authenticator answer, as a person who takes their time.
+ * Without `closes`, the browser keeps a prompt open that the page withdrew. */
+const holdPrompt = async (page: Page, closes = true) => {
+  await page.evaluate((closes) => {
     const w = window as unknown as { finish: () => void; opened: number };
     const get = navigator.credentials.get.bind(navigator.credentials);
     const wait = new Promise<void>((r) => { w.finish = r; });
     w.opened = 0;
-    navigator.credentials.get = async (o) => { w.opened++; await wait; return get(o); };
-  });
+    navigator.credentials.get = async (o) => { w.opened++; await wait; return get(closes ? o : { publicKey: o!.publicKey! }); };
+  }, closes);
   const opened = () => page.evaluate(() => (window as unknown as { opened: number }).opened);
   return {
     opened,
@@ -238,7 +241,7 @@ test.describe('while the passkey prompt is open', () => {
   test('turning the approval off sends nothing, and the card says so', async ({ page }) => {
     const prompt = await withOpenPrompt(page);
     await row(page).getByRole('button', { name: 'Approved' }).click();
-    await expect(page.locator('.note.warn')).toContainText('you changed the approval while its passkey prompt was open');
+    await expect(page.locator('.note.warn')).toContainText('you changed the answer while its passkey prompt was open');
     await prompt.finish();
     expect(await answerNow()).toBeFalsy();
     expect(typed).toEqual([]);
@@ -337,4 +340,177 @@ test.describe('while the passkey prompt is open', () => {
     await page.getByRole('button', { name: 'Send answer' }).click();
     await expect.poll(() => typed).toEqual([[PANE, ASKED], [PANE, EDITED]]);
   });
+
+  /** The answer did not go, the card says why, and nothing was typed. */
+  const nothingWent = async (page: Page, prompt: { finish: () => Promise<void> }) => {
+    await prompt.finish();
+    await expect(page.locator('.note.warn')).toContainText(CHANGED);
+    expect(await answerNow()).toBeFalsy();
+    expect(typed).toEqual([]);
+  };
+
+  test('a comment typed then stays on the card, and goes with the next Send answer', async ({ page }) => {
+    const prompt = await withOpenPrompt(page);
+    await page.locator('textarea[name="comment"]').fill('Only after the tests pass.');
+    await nothingWent(page, prompt);
+    await expect(page.locator('textarea[name="comment"]')).toHaveValue('Only after the tests pass.');
+    await page.getByRole('button', { name: 'Send answer' }).click();
+    await expect.poll(async () => (await answerNow())?.comment).toBe('Only after the tests pass.');
+    await expect.poll(() => typed).toEqual([[PANE, ASKED]]);
+  });
+
+  test('another choice in the form is kept, and goes with the next Send answer', async ({ page }) => {
+    await withCarrier(page);
+    await inbox.agent.post({ ...FAR, body: 'root = Card([f])\nnone = Buttons([])\nf = Form("p1", none, [c])\nc = FormControl("Which branch?", RadioGroup("branch", [RadioItem("Main", "", "main"), RadioItem("Next", "", "next")]))' });
+    await openCard(page);
+    await page.getByRole('radio', { name: 'Main' }).click();
+    const prompt = await holdPrompt(page);
+    await approveAndSend(page);
+    await prompt.isOpen();
+    await page.getByRole('radio', { name: 'Next' }).click();
+    await nothingWent(page, prompt);
+    await page.getByRole('button', { name: 'Send answer' }).click();
+    await expect.poll(async () => (await answerNow())?.values).toMatchObject({ branch: 'next', approval_0: true });
+    await expect.poll(() => typed).toEqual([[PANE, ASKED]]);
+  });
+
+  /** A card whose agent holds one secret, and the box that keeps it. */
+  const withSecret = async (page: Page) => {
+    await inbox.agent.post({ id: 'seed', agent: 's-far', title: 'Seed', priority: 'later' });
+    const now = Date.now();
+    inbox.server.inbox['store'].put('secrets', 'sec1', { id: 'sec1', agent: 's-far', card: 'seed', field: 'K', name: 'DB_URL', state: 'live', grantedAt: now, receivedAt: now, createdAt: now, expiresAt: now + 3_600_000 } as never);
+    await withCarrier(page);
+    await post();
+    await openCard(page);
+    return page.getByRole('checkbox', { name: /Keep DB_URL/ });
+  };
+  const secretState = () => (inbox.server.inbox['store'].get('secrets', 'sec1') as { state: string }).state;
+
+  test('a secret taken back then is taken back with the next Send answer', async ({ page }) => {
+    const keep = await withSecret(page);
+    const prompt = await holdPrompt(page);
+    await approveAndSend(page);
+    await prompt.isOpen();
+    await keep.uncheck();
+    await nothingWent(page, prompt);
+    await expect(keep).not.toBeChecked();
+    expect(secretState()).toBe('live');
+    await page.getByRole('button', { name: 'Send answer' }).click();
+    await expect.poll(secretState).not.toBe('live');
+  });
+
+  test('a secret kept again then stays with the agent', async ({ page }) => {
+    const keep = await withSecret(page);
+    await keep.uncheck();
+    const prompt = await holdPrompt(page);
+    await approveAndSend(page);
+    await prompt.isOpen();
+    await keep.check();
+    await nothingWent(page, prompt);
+    await page.getByRole('button', { name: 'Send answer' }).click();
+    await expect.poll(() => typed).toEqual([[PANE, ASKED]]);
+    expect(secretState()).toBe('live');
+  });
+
+  test('a pasted image stays on the card, and goes with the next Send answer', async ({ page }) => {
+    const prompt = await withOpenPrompt(page);
+    await page.locator('textarea[name="comment"]').evaluate((el) => {
+      const data = new DataTransfer();
+      data.items.add(new File([Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='), (c) => c.charCodeAt(0))], 'dot.png', { type: 'image/png' }));
+      el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+    });
+    await expect(page.locator('.pasted-thumb img')).toHaveCount(1);
+    await nothingWent(page, prompt);
+    await expect(page.locator('.pasted-thumb img')).toHaveCount(1);
+  });
+
+  const HTML_FIELD = '<input name=branch value=main aria-label=Branch>';
+  const withHtmlPrompt = async (page: Page) => {
+    await inbox.server.inbox.setSettings({ allowHtml: true });
+    await withCarrier(page);
+    await inbox.agent.post({ ...FAR, html: HTML_FIELD });
+    await openCard(page);
+    const frame = await htmlCardFrame(page);
+    const prompt = await holdPrompt(page);
+    await row(page).getByRole('button', { name: 'Approve' }).click();
+    await page.locator('.html-answer').getByRole('button', { name: 'Send answer' }).click();
+    await prompt.isOpen();
+    return { frame, prompt };
+  };
+
+  test("a field changed in the HTML card's own page is kept, and goes with the next Send answer", async ({ page }) => {
+    const { frame, prompt } = await withHtmlPrompt(page);
+    await frame.getByLabel('Branch').fill('next');
+    await nothingWent(page, prompt);
+    await expect(frame.getByLabel('Branch')).toHaveValue('next');
+    await page.locator('.html-answer').getByRole('button', { name: 'Send answer' }).click();
+    await expect.poll(async () => (await answerNow())?.values).toMatchObject({ branch: 'next', approval_0: true });
+    await expect.poll(() => typed).toEqual([[PANE, ASKED]]);
+  });
+
+  test("a comment on an HTML card is kept, and goes with the next Send answer", async ({ page }) => {
+    const { prompt } = await withHtmlPrompt(page);
+    await page.getByPlaceholder('Anything to add?').fill('Only after the tests pass.');
+    await nothingWent(page, prompt);
+    await page.locator('.html-answer').getByRole('button', { name: 'Send answer' }).click();
+    await expect.poll(async () => (await answerNow())?.comment).toBe('Only after the tests pass.');
+    await expect.poll(() => typed).toEqual([[PANE, ASKED]]);
+  });
+
+  test('a dismissal the inbox refuses leaves the card with the reason', async ({ page }) => {
+    const prompt = await withOpenPrompt(page);
+    await page.route('**/dismiss', (r) => r.fulfill({ status: 503, json: { error: 'try again later' } }));
+    await page.getByRole('button', { name: 'Dismiss' }).first().click();
+    await expect(page.locator('.note.warn')).toContainText('the inbox did not dismiss the card (try again later)');
+    await prompt.finish();
+    expect(await answerNow()).toBeFalsy();
+    expect(typed).toEqual([]);
+  });
+
+  test('a prompt that stays open after the page withdrew it is named, and the next answer goes once it is closed', async ({ page }) => {
+    await withCarrier(page);
+    await post();
+    await openCard(page);
+    const prompt = await holdPrompt(page, false);
+    await approveAndSend(page);
+    await prompt.isOpen();
+    await page.locator('textarea[name="comment"]').fill('Again.');
+    await page.getByRole('button', { name: 'Send answer' }).click();
+    await expect(page.locator('.note.warn')).toContainText('the earlier passkey prompt is still open. Close it, then send the answer again');
+    await prompt.finish();
+    expect(await answerNow()).toBeFalsy();
+    await page.getByRole('button', { name: 'Send answer' }).click();
+    await expect.poll(() => typed).toEqual([[PANE, ASKED]]);
+    expect((await answerNow())?.comment).toBe('Again.');
+  });
 });
+
+// The page drops only the draft it sent, so words typed while the answer is on its way stay on this device.
+for (const kind of ['form', 'html', 'frame'] as const) {
+  test(`a comment typed while an answer is on its way stays a draft: ${kind}`, async ({ page }) => {
+    await inbox.server.inbox.setSettings({ allowHtml: true });
+    await inbox.agent.post({ id: 'late', agent: 's-late', title: 'Which shade?', priority: 'now', ...(kind === 'form' ? {} : { html: "<button id=b onclick=\"yourAttention.answer({shade:'red'},'')\">Red</button>" }) });
+    await inbox.open(page);
+    await page.locator('.q', { hasText: 'Which shade?' }).click();
+    await page.locator('.card-title').filter({ hasText: 'Which shade?' }).waitFor();
+    const box = page.locator(kind === 'form' ? 'textarea[name="comment"]' : '.html-answer textarea');
+    await box.fill('First.');
+    let release = () => {};
+    const held = new Promise<void>((r) => { release = r; });
+    let arrived = false;
+    await page.route('**/v1/cards/late/answer', async (r) => { arrived = true; await held; await r.continue(); });
+    if (kind === 'frame') { await page.waitForTimeout(5_500); await (await htmlCardFrame(page)).locator('#b').click(); } else await page.getByRole('button', { name: 'Send answer' }).click();
+    await expect.poll(() => arrived, { timeout: 15_000 }).toBe(true);
+    // Another tab of this browser, or the card opened again, writes the draft while the answer is on its way.
+    await page.evaluate((k) => {
+      const key = Object.keys(localStorage).find((x) => x.startsWith('draft:late:'))!;
+      const old = localStorage.getItem(key)!;
+      localStorage.setItem(key, old.replaceAll('First.', 'Second.'));
+      if (old === localStorage.getItem(key)) throw new Error(`no draft of ${k}`);
+    }, kind);
+    release();
+    await expect.poll(async () => (await answerNow('late'))?.comment).toBe('First.');
+    await page.waitForTimeout(500);
+    expect(await page.evaluate(() => Object.keys(localStorage).filter((x) => x.startsWith('draft:late:')).map((x) => localStorage.getItem(x)).join())).toContain('Second.');
+  });
+}
