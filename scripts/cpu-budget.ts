@@ -106,8 +106,8 @@ const PATHS: Path[] = [
         options: [{ id: 'y', label: 'Yes' }, { id: 'n', label: 'No' }],
       });
     }
-    const bare = h.store.list<CardSummary>('summaries').filter((c) => c.links?.length !== LINKS).length;
-    if (bare > 0) throw new Error(`${bare} of the summaries lack their ${LINKS} links`);
+    const full = h.store.list<CardSummary>('summaries').filter((c) => c.links?.length === LINKS).length;
+    if (full !== HOSTED_SHOWN_CARDS) throw new Error(`${full} of ${HOSTED_SHOWN_CARDS} summaries have their ${LINKS} links`);
     return { run: () => h.call('GET', '/v1/state', h.owner) };
   } },
   { name: `GET /v1/guidance, ${HOSTED_SHOWN_CARDS} tagged cards and ${PURGE_BATCH} cleared inside the window, the most it counts`, setup: async () => {
@@ -162,9 +162,11 @@ const PATHS: Path[] = [
       for (let i = 0; i < 1000; i++) { inbox.usage.saw('agents', `agent-${d}-${i}`); inbox.usage.saw('tokens', `token-${d}-${i}`); inbox.usage.saw('instances', `inst-${d}-${i}`); inbox.usage.saw('pages', `page-${d}-${i}`); }
       inbox.usage.record('cards');
     }
-    // A run reports the week and forgets it, so each run starts from the same stored counts.
-    inbox.usage.due();
-    const week = store.get('meta', 'telemetry');
+    // A run reports the week and forgets it, so each run starts from the record as the fill left it: the last day still
+    // holds its keys, which the first request after that day turns into counts.
+    const week = store.get<{ today?: { sets: Record<string, string[]> } }>('meta', 'telemetry');
+    const keys = Object.values(week?.today?.sets ?? {}).map((k) => k.length);
+    if (keys.join() !== '1000,1000,1000,1000') throw new Error(`the last day holds [${keys}] distinct keys, where each of its 4 sets takes 1000`);
     // What InboxObject.sendUsage does at the next request after the days end.
     return { prepare: async () => { store.put('meta', 'telemetry', structuredClone(week)); }, run: async () => {
       const due = inbox.usage.due();
