@@ -1,0 +1,35 @@
+name: cpu-budget
+
+# Sees that every case of scripts/cpu-budget.ts still gives a figure. A change to a limit in the core once made the
+# inbox refuse the cards of a case's setup, and nothing ran the script to say so. The figures go to the log, and a path
+# over the budget does not fail the job, because a shared runner's CPU time varies.
+on:
+  pull_request:
+    paths:
+      - 'src/core/**'
+      - 'src/cloudflare/**'
+      - 'scripts/cpu-budget.ts'
+      - '.github/workflows/cpu-budget.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  figures:
+    name: cpu-budget figures
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8  # v5.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444  # v5.0.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run cpu-budget -- --figures-only
