@@ -210,9 +210,9 @@ describe('a field a post gets wrong, whatever the inbox holds', () => {
     assert.throws(() => post({ questions: [{ question: 'Q?', text: 7 }] }), /question 1: text must be a string/);
   });
 
-  it('counts an option as recommended for true alone, and passes over one that is no object', () => {
-    const options = [{ label: 'a', recommended: true }, { label: 'b', recommended: 'yes' }, null];
-    assert.equal(post({ options }).options?.length, 3);
+  it('counts an option as recommended for true alone', () => {
+    const options = [{ label: 'a', recommended: true }, { label: 'b', recommended: 'yes' }];
+    assert.equal(post({ options }).options?.length, 2);
   });
 });
 

@@ -22,7 +22,7 @@ import { GRANT_MAX_MS, type AccessGrant, type SecretQuery, type SecretSources, t
 import { endReason, endSecret, initialCeiling, isGrantValue, MAX_RETENTION_MS, newSecretId, noteOpened, sameSealed, secretInfo, secretLive, TOMBSTONE_MS } from './secret-records.ts';
 import { MAX_DIAGRAMS, bodyProblemsMessage, checkDiagrams, diagramMessage, findDiagrams, requireChecked, type CheckedDiagrams, type DiagramCheck } from './diagrams.ts';
 import { attachmentName, attachmentType, checkAttachmentCount, cleanName, namedAttachments, plannedAttachments, typeFromName } from './attachments.ts';
-import { cardHeading, checkFields, draftAttachments, draftBody, draftCard, draftTags, patchRequest, type Catalog, type RequestKind } from './intake.ts';
+import { cardHeading, checkFields, draftAttachments, draftBody, draftCard, draftTags, patchRequest, type Catalog, type RequestKind, drawableOptions, storedString } from './intake.ts';
 import { cleanOrigin, connectionOrigin } from './origin.ts';
 import { checkPullRequests } from './pull-requests.ts';
 import { seriesOf } from './series.ts';
@@ -6440,7 +6440,7 @@ export function forwardedText(card: Card, note: string): string {
       : said;
   };
   const block = (label: string, said: string): string => (said ? `${label}\n\n${said}` : '');
-  const options = (card.options ?? []).map((o) => `- **${o.label}**${o.recommended ? ' (recommended)' : ''}${o.description ? `: ${o.description}` : ''}`).join('\n');
+  const options = (drawableOptions(card.options) ?? []).map((o) => `- **${o.label}**${o.recommended ? ' (recommended)' : ''}${o.description ? `: ${o.description}` : ''}`).join('\n');
   const questions = (card.questions ?? []).map((q, i) => {
     const choices = (q.options ?? []).map((o) => `  - ${o.label}${o.description ? `: ${o.description}` : ''}`).join('\n');
     return [`${i + 1}. **${q.header ? `${q.header}: ` : ''}${q.question}**`, kept(q.text), choices].filter(Boolean).join('\n');
@@ -6451,7 +6451,7 @@ export function forwardedText(card: Card, note: string): string {
   const parts = [
     `The person forwarded you a copy of card ${card.id}, "${card.title}", which stays with ${card.agent}. Its answer goes to that agent, and nothing about the card changed.`,
     note ? `The person wrote this with it:\n\n${note}` : '',
-    kept(card.text),
+    kept(storedString(card.text)),
     block('The card recommends:', kept(card.recommendation)),
     options ? `The card offers these answers:\n\n${options}` : '',
     questions ? `The card asks:\n\n${questions}` : '',
