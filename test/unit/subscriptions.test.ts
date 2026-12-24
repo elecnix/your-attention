@@ -295,10 +295,11 @@ async function slowWebhooks(...hooked: string[]) {
   const settle = async (): Promise<void> => { while (inbox.deliveries.size) await Promise.all([...inbox.deliveries]); };
   /** End the first call to a webhook, and wait until the inbox recorded it. Other calls may still run. */
   const end = async (name: string, status: number): Promise<void> => {
-    const delivered = webhook(name).delivered;
-    const failed = webhook(name).lastError;
+    // Each read returns a new copy of the webhook, so compare the values of its counters.
+    const counters = (): string => JSON.stringify([webhook(name).delivered, webhook(name).lastError]);
+    const before = counters();
     gate(name).end(status);
-    const recorded = (): boolean => webhook(name).delivered !== delivered || webhook(name).lastError !== failed;
+    const recorded = (): boolean => counters() !== before;
     for (let turn = 0; turn < 1000 && !recorded(); turn++) await new Promise((r) => setImmediate(r));
     assert.ok(recorded(), `the inbox recorded nothing for the call to ${name}`);
   };
