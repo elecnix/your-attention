@@ -28,11 +28,11 @@ class FakeWs {
   of(type: string) { return this.sent.filter((f) => f['type'] === type); }
 }
 
-async function rig() {
+async function rig(fetcher?: typeof fetch) {
   let now = START;
   const clock = { now: () => now, advance: (ms: number) => { now += ms; } };
   const store = new MemoryStorage();
-  const inbox = new Inbox(store, clock.now, new MemoryBlobs());
+  const inbox = new Inbox(store, clock.now, new MemoryBlobs(), fetcher ? { fetch: fetcher } : {});
   const events: AgentEvent[] = [];
   inbox.connect(agent, 'claude:8d93', (ev) => events.push(ev));
   const answers = () => events.filter((e): e is Extract<AgentEvent, { type: 'answer' }> => e.type === 'answer');
@@ -235,6 +235,37 @@ describe('an answer that turns on a remote approval', () => {
     const records = t.store.list<{ sealed: unknown }>('deliveries' as never);
     assert.equal(records.length, 1, 'one record in the store');
     assert.deepEqual(records[0]!.sealed, sealed(), 'it keeps the first sealed value, not the second');
+  });
+
+  it('calls the webhook of a card that moved while its approval waits once, and only after the outcome', async () => {
+    for (const ending of ['a report', 'the end of the window'] as const) {
+      const calls: { name: string; result: unknown }[] = [];
+      const t = await rig((async (url: string | URL | Request, init?: RequestInit) => {
+        const { answer } = JSON.parse(String(init?.body)) as { answer: Answer };
+        calls.push({ name: String(url).split('/').at(-1)!, result: answer.approvalResults?.[0] });
+        return new Response(null, { status: 200 });
+      }) as typeof fetch);
+      const settle = async () => { while (t.inbox.deliveries.size) await Promise.all([...t.inbox.deliveries]); };
+      for (const [name, id] of [['old', 'claude:8d93'], ['new', 'claude:next']] as const) {
+        const { card } = t.inbox.subscribe(agent, { agent: id, title: 'Answers by webhook', system: { type: 'subscribe', webhook: { url: `https://example.com/${name}` } } });
+        await t.inbox.answer(card.id, { values: { choice: 'approve' }, by: owner });
+      }
+      const c = await t.carrier();
+      t.post();
+      await t.answer('c1', c.sid);
+      t.inbox.handOver(owner, 'c1', { to: 'claude:next' });
+      await t.inbox.deliverAnswers();
+      await settle();
+      assert.deepEqual(calls, [], 'no webhook hears of the answer while its approval waits');
+      if (ending === 'a report') c.conn.message(JSON.stringify({ type: 'type-sent', id: c.ws.of('type')[0]!['id'], at: START }));
+      else { t.clock.advance(WINDOW + 60_000); t.inbox.sweep(); }
+      await new Promise((done) => setImmediate(done));
+      await t.inbox.deliverAnswers();
+      await settle();
+      assert.deepEqual(calls.map((x) => x.name), ['new'], ending);
+      assert.ok(calls[0]!.result && !('sendingAt' in (calls[0]!.result as object)), 'the call has the outcome');
+      assert.equal(t.inbox.state().states['c1'], 'read');
+    }
   });
 
   it('keeps the sentence and the sealed bytes out of the answer, the history, the webhook event and every other row', async () => {
