@@ -3,7 +3,7 @@
 // caller reads the stored card, the catalog and the tag rules, and stores the result itself. Each part is a call of its
 // own, because the inbox checks the drafted body between them, and a post with two faults hears of the first.
 import { ATTACHMENT_TYPES, statedAttachmentType } from './attachment-type.ts';
-import { attachmentName, checkAttachmentCount, cleanName, typeFromName, refAttachment } from './attachments.ts';
+import { attachmentName, checkAttachmentCount, cleanName, refAttachment, typeFromName } from './attachments.ts';
 import { InboxError } from './errors.ts';
 import { checkTagSide, keptTagFrom, mergeDefaultTags, PRIORITY_TAG, priorityTagMessage, tagObject } from './tags.ts';
 import type { Attachment, Card, CardVersion, NewAttachment, NewCard, Template } from './types.ts';

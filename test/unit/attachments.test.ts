@@ -101,6 +101,15 @@ describe('a preview of a ref the post refuses', () => {
     }
   });
 
+  it('passes over the ref of a data: entry, as the post does', async () => {
+    const { call, agentA } = await httpInbox();
+    const card = { id: 'c1', agent: 's1', title: 'q', attachments: [{ ...text('one', 'one.txt'), ref: { id: 'gone', name: 'n.png', type: 'image/png' } }] };
+    const res = await call('POST', '/v1/preview', { token: agentA, body: { card } });
+    assert.equal(res.status, 200);
+    assert.deepEqual(((await res.json()) as { attachments: unknown }).attachments, [{ name: 'one.txt', type: 'text/plain' }]);
+    assert.equal((await call('POST', '/v1/cards', { token: agentA, body: card })).status, 201);
+  });
+
   it('shows a ref to a file the card has as the card stores it', async () => {
     const { call, post, agentA } = await httpInbox();
     const posted = await post(agentA, { id: 'c1', title: 'q', attachments: [text('one', 'one.txt')] });

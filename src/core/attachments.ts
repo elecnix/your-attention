@@ -43,8 +43,9 @@ export function attachmentName(src: string): string {
 export function plannedAttachments(files: NewAttachment[], stored?: Attachment[]): { name: string; type: string }[] {
   return files.flatMap((f, i) => {
     if (!f || typeof f !== 'object') return [];
-    if (f.ref) return [refAttachment(f.ref, `attachment ${i + 1}`, stored)];
     const src = String(f.src ?? '');
+    // A post stores the bytes of a data: entry, and passes over any `ref` beside them.
+    if (f.ref && !/^data:/.test(src)) return [refAttachment(f.ref, `attachment ${i + 1}`, stored)];
     let name = cleanName(f.name);
     if (!name) {
       try { name = /^data:/.test(src) ? `attachment-${i + 1}` : attachmentName(src); } catch { return []; }
