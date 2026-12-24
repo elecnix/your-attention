@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
-import { handOff, insideWsl, linuxOwner, ownedInProcTable, ownerCheck, pidInNetstat, readTables, type OwnerCheck } from '../../src/node/open-handoff.ts';
+import { handOff, insideWsl, linuxOwner, lsofOwner, ownedInProcTable, ownerCheck, pidInNetstat, readTables, windowsOwner, type OwnerCheck } from '../../src/node/open-handoff.ts';
 import { until } from './harness.ts';
 
 const run = promisify(execFile);
@@ -22,6 +22,8 @@ const get = (address: string, { method = 'GET', host }: { method?: string; host?
 });
 
 const yes: OwnerCheck = async () => true;
+/** The overflow uid as Linux has it, for the tables a test writes, which every platform runs. */
+const overflowUid = (): string => '65534\n';
 
 /** One line of /proc/net/tcp, little-endian, for an established socket from 127.0.0.1:`local` to 127.0.0.1:`remote`. */
 const row = (local: number, remote: number, uid: number): string => {
@@ -173,7 +175,7 @@ describe('the address open gives the browser', () => {
     it(`answers ${status} to a request ${where}`, async () => {
       let calls = 0;
       const { address, handed } = await started({
-        owns: async (peer, port) => (calls++ === 0 ? true : linuxOwner(peer, port, { wsl, uid: 1000, table: () => `${row(port, peer, 1000)}\n${owner === undefined ? '' : row(peer, port, owner)}`, littleEndian: true })),
+        owns: async (peer, port) => (calls++ === 0 ? true : linuxOwner(peer, port, { wsl, uid: 1000, table: () => `${row(port, peer, 1000)}\n${owner === undefined ? '' : row(peer, port, owner)}`, littleEndian: true, overflowUid })),
         waitMs: 300,
       });
       assert.equal((await get(address)).status, status);
@@ -183,7 +185,7 @@ describe('the address open gives the browser', () => {
 
   // Inside WSL a missing row is accepted, so only a read that shows this process's own end can say a row is missing.
   it('refuses inside WSL when the tables were not read', () => {
-    const at = (table: () => string) => linuxOwner(40000, 5000, { wsl: true, uid: 1000, table, littleEndian: true });
+    const at = (table: () => string) => linuxOwner(40000, 5000, { wsl: true, uid: 1000, table, littleEndian: true, overflowUid });
     assert.equal(at(() => ''), false);
     assert.equal(at(() => row(40000, 5000, 0)), false, 'a table without the end this process holds');
     assert.equal(at(() => row(5000, 40000, 1000)), true);
@@ -236,7 +238,7 @@ describe('the address open gives the browser', () => {
 
   it('accepts the connection of a command that runs as root', () => {
     const table = () => `${row(5000, 40000, 0)}\n${row(40000, 5000, 0)}`;
-    for (const wsl of [true, false]) assert.equal(linuxOwner(40000, 5000, { wsl, uid: 0, table, littleEndian: true }), true);
+    for (const wsl of [true, false]) assert.equal(linuxOwner(40000, 5000, { wsl, uid: 0, table, littleEndian: true, overflowUid }), true);
   });
 
   // Another user's request needs a second account, which a CI runner can give and a person's own machine must not.
@@ -248,6 +250,82 @@ describe('the address open gives the browser', () => {
     assert.equal((await run('sudo', ['-n', '-u', 'nobody', 'curl', ...curl])).stdout, '403');
     assert.equal((await get(address)).status, 302);
     assert.equal(await handed, 'sent');
+  });
+});
+
+// An owner the kernel cannot name reads as the overflow user, so a command that runs as that user cannot tell its own
+// connections from any of theirs.
+describe('a command that runs as the overflow user', () => {
+  const table = (uid: number) => () => `${row(5000, 40000, uid)}\n${row(40000, 5000, uid)}`;
+  for (const wsl of [false, true]) {
+    it(`is refused${wsl ? ' inside WSL' : ''}, and so is one that cannot read which user that is`, () => {
+      const at = (uid: number, unnamed: () => string) => linuxOwner(40000, 5000, { wsl, uid, table: table(uid), littleEndian: true, overflowUid: unnamed });
+      assert.equal(at(65534, () => '65534\n'), false);
+      assert.equal(at(1000, () => { throw new Error('ENOENT'); }), false);
+      assert.equal(at(1000, () => '65534\n'), true);
+    });
+  }
+});
+
+describe('an lsof that did not finish', { skip: process.platform === 'win32' ? 'the stand-in is a shell script' : false }, () => {
+  const stand = async (body: string, timeout = 5_000): Promise<boolean> => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-lsof-'));
+    const file = path.join(dir, 'lsof');
+    fs.writeFileSync(file, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    try { return await lsofOwner(40000, 50000, file, timeout); } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  };
+  const line = "printf 'n127.0.0.1:40000->127.0.0.1:50000\\n'";
+
+  it('refuses, although it had printed the connection', async () => {
+    assert.equal(await stand(`${line}\nexec sleep 5`, 200), false, 'timed out');
+    assert.equal(await stand(`${line}\nkill -TERM $$`), false, 'ended by a signal');
+    assert.equal(await stand(`${line}\nexec yes`), false, 'more output than is read');
+    assert.equal(await lsofOwner(40000, 50000, '/nonexistent/lsof'), false, 'no tool');
+  });
+
+  it('refuses one that failed, or printed a line it does not know or did not end', async () => {
+    assert.equal(await stand(`${line}\nexit 1`), false, 'a failing status');
+    assert.equal(await stand(`${line}\nprintf 'n127.0'`), false, 'a cut line');
+    assert.equal(await stand(`${line}\necho 'lsof: WARNING'`), false, 'a line of no known shape');
+  });
+
+  it('accepts the connection from one that ended cleanly', async () => {
+    assert.equal(await stand(`echo p12\necho f3\necho 'n*:50000'\n${line}`), true);
+  });
+});
+
+describe('a netstat or tasklist that did not finish', { skip: process.platform === 'win32' ? 'the stand-ins are shell scripts' : false }, () => {
+  const head = "printf '\\r\\nAktive Verbindungen\\r\\n\\r\\n  Proto  Lokale Adresse  Remoteadresse  Status  PID\\r\\n'";
+  const found = "printf '  TCP    127.0.0.1:40000    127.0.0.1:50000    HERGESTELLT    1234\\r\\n'";
+  const mine = `printf '"browser.exe","1234","Console","1","12,345 K"\\r\\n'`;
+  const netstat = `${head}\n${found}`;
+  const stand = async (first: string, second: string, timeout = 5_000): Promise<boolean> => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-netstat-'));
+    fs.writeFileSync(path.join(dir, 'netstat.exe'), `#!/bin/sh\n${first}\n`, { mode: 0o755 });
+    fs.writeFileSync(path.join(dir, 'tasklist.exe'), `#!/bin/sh\n${second}\n`, { mode: 0o755 });
+    try { return await windowsOwner(40000, 50000, dir, timeout); } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  };
+
+  it('accepts the connection when both ended cleanly, in any language', async () => {
+    assert.equal(await stand(netstat, mine), true);
+  });
+
+  // Cut inside its id, a row names another process, and that one can be this user's.
+  for (const [how, end] of [['timed out', 'exec sleep 5'], ['was ended by a signal', 'kill -TERM $$'], ['failed', 'exit 1'], ['printed more than is read', 'exec yes'], ['ended without ending its line', 'exit 0']] as const) {
+    it(`refuses when netstat ${how}`, async () => {
+      const cut = `${head}\nprintf '  TCP    127.0.0.1:40000    127.0.0.1:50000    HERGESTELLT    1234'\n${end}`;
+      assert.equal(await stand(cut, mine, how === 'timed out' ? 200 : 5_000), false);
+    });
+    it(`refuses when tasklist ${how}`, async () => {
+      const cut = how === 'ended without ending its line' ? `printf '"browser.exe","1234","Console","1","12'\n${end}` : `${mine}\n${end}`;
+      assert.equal(await stand(netstat, cut, how === 'timed out' ? 200 : 5_000), false);
+    });
+  }
+
+  it('refuses a row or a line of no known shape', async () => {
+    assert.equal(await stand(`${netstat}\nprintf '  TCP    127.0.0.1:1    1234\\r\\n'`, mine), false, 'a row that lacks columns');
+    assert.equal(await stand(`${netstat}\necho 'something else'`, mine), false, 'a sentence among the rows');
+    assert.equal(await stand(netstat, `${mine}\necho 'something else'`), false);
   });
 });
 
@@ -267,9 +345,9 @@ describe('the owner of a connection, as the system reports it', () => {
   });
 
   it('reads the process of the client end from netstat, in any language', () => {
-    const out = ['  TCP    127.0.0.1:5000     127.0.0.1:40000    HERGESTELLT     11', '  TCP    127.0.0.1:40000    127.0.0.1:5000     HERGESTELLT     22', ''].join('\r\n');
+    const out = ['', 'Aktive Verbindungen', '', '  Proto  Lokale Adresse  Remoteadresse  Status  PID', '  TCP    127.0.0.1:5000     127.0.0.1:40000    HERGESTELLT     11', '  TCP    127.0.0.1:40000    127.0.0.1:5000     HERGESTELLT     22'];
     assert.equal(pidInNetstat(out, 40000, 5000), 22);
     assert.equal(pidInNetstat(out, 40001, 5000), undefined);
-    assert.equal(pidInNetstat('  TCP    127.0.0.1:40000    127.0.0.1:5000     TIME_WAIT       0', 40000, 5000), undefined);
+    assert.equal(pidInNetstat(['  TCP    127.0.0.1:40000    127.0.0.1:5000     TIME_WAIT       0'], 40000, 5000), undefined);
   });
 });

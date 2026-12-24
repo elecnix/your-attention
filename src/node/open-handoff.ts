@@ -28,10 +28,19 @@ export type HandOff = 'sent' | 'unchecked' | 'unopened' | 'refused' | 'unfetched
  * behind the address lasts five. */
 export const WAIT_MS = 60_000;
 
-const run = (file: string, args: string[]): Promise<{ out: string; pid: number | undefined }> => new Promise((resolve) => {
-  // lsof and tasklist report "nothing found" with a failing status on some systems, so the output alone decides.
-  const child = execFile(file, args, { timeout: 5_000, windowsHide: true, maxBuffer: 16 * 1024 * 1024 }, (_err, out) => resolve({ out, pid: child.pid }));
+/** Run a tool the check asks, and give its lines only when it ended by itself, in time, with status 0, and ended its
+ * last line. Anything else gives nothing, which refuses: output cut short can name another process or user. */
+const run = (file: string, args: string[], timeout: number): Promise<{ lines: string[]; pid: number | undefined } | undefined> => new Promise((resolve) => {
+  const child = execFile(file, args, { timeout, windowsHide: true, maxBuffer: 16 * 1024 * 1024 }, (err, out) => {
+    resolve(!err && (out === '' || out.endsWith('\n')) ? { lines: out.split(/\r?\n/).slice(0, -1), pid: child.pid } : undefined);
+  });
 });
+
+/** Each line read by `read`, or nothing at all when one line has no shape the reader knows. */
+function whole<T>(lines: string[], read: (line: string) => T | undefined): T[] | undefined {
+  const rows = lines.map(read);
+  return rows.includes(undefined) ? undefined : (rows as T[]);
+}
 
 /** One address of /proc/net/tcp or tcp6 for 127.0.0.1, in the kernel's byte order, with the IPv4-mapped form a
  * dual-stack socket has. */
@@ -71,13 +80,21 @@ export function insideWsl(binfmt = '/proc/sys/fs/binfmt_misc'): boolean {
  * no socket at all. So inside WSL a connection with no owner, or root's, is answered: the one-time address alone
  * guards it, which is weaker than the check of the owner. A socket of any other user is refused, in every state,
  * since one that has stopped sending can still read. */
-export function linuxOwner(peer: number, port: number, from: { wsl: boolean; uid: number; table: () => string; littleEndian?: boolean }): boolean {
+export function linuxOwner(peer: number, port: number, from: { wsl: boolean; uid: number; table: () => string; littleEndian?: boolean; overflowUid?: () => string }): boolean {
+  // A command that runs as the overflow user cannot tell its own sockets from those of every user the kernel does not
+  // name. Not knowing which uid that is refuses too.
+  let unnamed: string;
+  try { unnamed = (from.overflowUid ?? overflowUid)().trim(); } catch { return false; }
+  if (String(from.uid) === unnamed) return false;
   const table = from.table();
   if (!from.wsl) return ownedInProcTable(table, peer, port, from.uid, from.littleEndian);
   // This process holds its own end of the connection, so a table that lacks that row was not read whole.
   if (procSockets(table, port, peer, from.littleEndian).length === 0) return false;
   return procSockets(table, peer, port, from.littleEndian).every((s) => s.uid === String(from.uid) || s.uid === '0');
 }
+
+/** The uid the kernel shows for a user it cannot name in this user namespace. */
+const overflowUid = (): string => fs.readFileSync('/proc/sys/kernel/overflowuid', 'utf8');
 
 /** The IPv4 and IPv6 tables. A read that fails throws, which refuses: read as an empty table, it would say that no
  * user holds a connection. A kernel without IPv6 has no tcp6. */
@@ -96,37 +113,45 @@ const linux: OwnerCheck = async (peer, port) => {
   return wsl ? [owns(), owns(), owns()].every(Boolean) : owns() || owns() || owns();
 };
 
-/** lsof lists the sockets of `-u` alone, with `-a` to require both that and the port. */
-const darwin: OwnerCheck = async (peer, port) => {
-  const { out } = await run('/usr/sbin/lsof', ['-a', '-u', String(process.getuid!()), '-nP', `-iTCP:${port}`, '-Fn']);
-  return out.split('\n').includes(`n127.0.0.1:${peer}->127.0.0.1:${port}`);
-};
+/** A line of `lsof -Fn`: a process, a file, or a socket's name. */
+const LSOF_LINE = /^(?:p\d+|f\w+|n(?:\*|[\d.]+|\[[\da-f:.]+\]):(?:\d+|\*)(?:->(?:[\d.]+|\[[\da-f:.]+\]):\d+)?)$/i;
 
-/** The process netstat gives for the client end. The state column is translated, so it is not read; a socket that is
- * closing has the process 0. */
-export function pidInNetstat(out: string, peer: number, port: number): number | undefined {
-  for (const line of out.split('\n')) {
-    const c = line.trim().split(/\s+/);
-    const pid = Number(c.at(-1));
-    if (c[1] === `127.0.0.1:${peer}` && c[2] === `127.0.0.1:${port}` && Number.isInteger(pid) && pid > 0) return pid;
-  }
-  return undefined;
+/** lsof lists the sockets of `-u` alone, with `-a` to require both that and the port. */
+export async function lsofOwner(peer: number, port: number, lsof = '/usr/sbin/lsof', timeout = 5_000): Promise<boolean> {
+  const ran = await run(lsof, ['-a', '-u', String(process.getuid!()), '-nP', `-iTCP:${port}`, '-Fn'], timeout);
+  const lines = ran && whole(ran.lines, (line) => (LSOF_LINE.test(line) ? line : undefined));
+  return lines?.includes(`n127.0.0.1:${peer}->127.0.0.1:${port}`) ?? false;
 }
 
-const win32: OwnerCheck = async (peer, port) => {
-  const system = path.join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32');
-  const netstat = await run(path.join(system, 'netstat.exe'), ['-ano', '-p', 'TCP']);
-  const pid = pidInNetstat(netstat.out, peer, port);
-  if (pid === undefined || pid === netstat.pid) return false;
+/** The process netstat gives for the client end. Before its rows netstat prints blank lines, a title and the column
+ * names, all translated, as the state column is, so none of those words is read. From the first row on, every line is a
+ * row or blank. A socket that is closing has the process 0. */
+export function pidInNetstat(lines: string[], peer: number, port: number): number | undefined {
+  const first = lines.findIndex((line) => /^\s*TCP\s/.test(line));
+  if (first < 0 || lines.slice(0, first).filter((line) => line.trim()).length > 2) return undefined;
+  const rows = whole(lines.slice(first).filter((line) => line.trim()), (line) => {
+    const row = /^\s*TCP\s+(\S+:\d+)\s+(\S+:\d+)\s+\S.*?\s+(\d+)\s*$/.exec(line);
+    return row ? { local: row[1]!, remote: row[2]!, pid: Number(row[3]) } : undefined;
+  });
+  const pid = rows?.find((row) => row.local === `127.0.0.1:${peer}` && row.remote === `127.0.0.1:${port}`)?.pid;
+  return pid ? pid : undefined;
+}
+
+export async function windowsOwner(peer: number, port: number, system = path.join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32'), timeout = 5_000): Promise<boolean> {
+  const netstat = await run(path.join(system, 'netstat.exe'), ['-ano', '-p', 'TCP'], timeout);
+  const pid = netstat && pidInNetstat(netstat.lines, peer, port);
+  if (!netstat || pid === undefined || pid === netstat.pid) return false;
   const user = `${process.env['USERDOMAIN'] ?? os.hostname()}\\${os.userInfo().username}`;
-  // With both filters a row comes back only for this user's process. Otherwise the answer is a translated sentence.
-  const tasklist = await run(path.join(system, 'tasklist.exe'), ['/FI', `PID eq ${pid}`, '/FI', `USERNAME eq ${user}`, '/FO', 'CSV', '/NH']);
+  // With both filters a row comes back only for this user's process. Otherwise the answer is a translated sentence,
+  // which is no row, and so refuses.
+  const tasklist = await run(path.join(system, 'tasklist.exe'), ['/FI', `PID eq ${pid}`, '/FI', `USERNAME eq ${user}`, '/FO', 'CSV', '/NH'], timeout);
+  const pids = tasklist && whole(tasklist.lines.filter((line) => line.trim()), (line) => /^"[^"]*","(\d+)","[^"]*","\d+","[^"]*"$/.exec(line)?.[1]);
   // Neither tool this check started is the browser, whichever process id netstat gave.
-  return pid !== tasklist.pid && tasklist.out.includes(`","${pid}","`);
-};
+  return !!tasklist && pid !== tasklist.pid && !!pids && pids.length > 0 && pids.every((found) => found === String(pid));
+}
 
 export const ownerCheck: OwnerCheck = (peer, port) => {
-  const check = { linux, darwin, win32 }[process.platform as 'linux'];
+  const check = { linux, darwin: lsofOwner, win32: windowsOwner }[process.platform as 'linux'];
   return check ? check(peer, port) : Promise.resolve(false);
 };
 
