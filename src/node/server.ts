@@ -2,6 +2,7 @@
 // mDNS discovery, and the built-in page.
 import fs from 'node:fs';
 import http from 'node:http';
+import type { Duplex } from 'node:stream';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -28,9 +29,10 @@ import { fileOtpKeys } from './otp-keys.ts';
 import { agentSocket, frameBudget, pageSocket } from '../core/socket.ts';
 import { spawnerSocket } from '../core/spawners.ts';
 import { builtinTyping } from './typing.ts';
-import { guardUpgrade } from './upgrade-socket.ts';
+import { guardUpgrade, guardWebSocket, refuseUpgrade, upgradeUrl } from './upgrade-socket.ts';
 import { WebSocketServer } from 'ws';
 import { Inbox } from '../core/inbox.ts';
+import { MAX_AGENT_CHARS } from '../core/types.ts';
 import { validSeries } from '../core/series.ts';
 import { focusHerdrPane, focusSessionLink } from '../integrations/herdr/focus.ts';
 import { notifies } from '../../web/queue.js';
@@ -227,9 +229,14 @@ export async function serve(opts: ServeOptions): Promise<RunningServer> {
 
   // Agents may also connect over a WebSocket at /v1/ws?agent=<id>.
   const wss = new WebSocketServer({ noServer: true });
-  server.on('upgrade', async (req, socket, head) => {
+  // One failed upgrade must never stop the inbox either, whatever it failed on.
+  server.on('upgrade', (req, socket, head) => {
     guardUpgrade(socket);
-    const u = new URL(req.url ?? '/', 'http://localhost');
+    upgrade(req, socket, head).catch(() => socket.destroy());
+  });
+  async function upgrade(req: http.IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
+    const u = upgradeUrl(req.url, socket);
+    if (!u) return;
     if (u.pathname === '/v1/ws' && u.searchParams.get('page') === '1') {
       // The inbox page signs in with its cookie, which the browser sends with the upgrade.
       const auth = req.headers.authorization;
@@ -238,13 +245,14 @@ export async function serve(opts: ServeOptions): Promise<RunningServer> {
       try { decoded = secret ? decodeURIComponent(secret) : undefined; } catch { decoded = undefined; }
       const t = await inbox.authenticate(decoded);
       if (socket.destroyed) return;
-      if (t?.role !== 'owner') { socket.end('HTTP/1.1 401 Unauthorized\r\n\r\n'); return; }
+      if (t?.role !== 'owner') return refuseUpgrade(socket, '401 Unauthorized');
       // A browser cannot set headers on a WebSocket, so the page sends its unlock token in the address.
       const gate = await inbox.pinGate(t, !auth?.startsWith('Bearer '), u.searchParams.get('unlock'));
       if (socket.destroyed) return;
-      if (gate.locked) { socket.end('HTTP/1.1 423 Locked\r\n\r\n'); return; }
+      if (gate.locked) return refuseUpgrade(socket, '423 Locked');
       const viewer = u.searchParams.get('viewer') ?? undefined;
       wss.handleUpgrade(req, socket, head, (ws) => {
+        guardWebSocket(ws);
         const conn = pageSocket(inbox, { send: (text) => ws.send(text), close: (c, r) => ws.close(c, r) }, viewer && /^[\w-]{4,64}$/.test(viewer) ? viewer : undefined, gate.gated ? { unlock: gate.unlock } : undefined);
         ws.on('message', (d) => conn.message(String(d)));
         ws.on('close', () => conn.close());
@@ -259,11 +267,12 @@ export async function serve(opts: ServeOptions): Promise<RunningServer> {
       if (auth?.startsWith('Bearer ')) {
         const t = await inbox.authenticate(auth.slice(7).trim());
         if (socket.destroyed) return;
-        if (!t) { socket.end('HTTP/1.1 401 Unauthorized\r\n\r\n'); return; }
-        if (t.role !== 'spawner') { socket.end('HTTP/1.1 403 Forbidden\r\n\r\n'); return; }
+        if (!t) return refuseUpgrade(socket, '401 Unauthorized');
+        if (t.role !== 'spawner') return refuseUpgrade(socket, '403 Forbidden');
         me = { token: t.id, role: t.role };
       }
       wss.handleUpgrade(req, socket, head, (ws) => {
+        guardWebSocket(ws);
         const conn = spawnerSocket(inbox, spawner, { send: (t) => ws.send(t), close: (c, r) => ws.close(c, r) }, me, { allow: frameBudget() });
         let alive = true;
         ws.on('pong', () => { alive = true; });
@@ -279,18 +288,20 @@ export async function serve(opts: ServeOptions): Promise<RunningServer> {
     }
     const agent = u.searchParams.get('agent');
     if (u.pathname !== '/v1/ws' || !agent) return void socket.destroy();
+    if (agent.length > MAX_AGENT_CHARS) return refuseUpgrade(socket);
     let caller: Caller | undefined;
     const auth = req.headers.authorization;
     if (auth?.startsWith('Bearer ')) {
       const t = await inbox.authenticate(auth.slice(7).trim());
       if (socket.destroyed) return;
-      if (!t) { socket.end('HTTP/1.1 401 Unauthorized\r\n\r\n'); return; }
-      if (t.role === 'spawner') { socket.end('HTTP/1.1 403 Forbidden\r\n\r\n'); return; }
+      if (!t) return refuseUpgrade(socket, '401 Unauthorized');
+      if (t.role === 'spawner') return refuseUpgrade(socket, '403 Forbidden');
       caller = { token: t.id, role: t.role };
     }
     const series = u.searchParams.get('series') ?? undefined;
-    if (series !== undefined && !validSeries(series)) { socket.end('HTTP/1.1 400 Bad Request\r\n\r\n'); return; }
+    if (series !== undefined && !validSeries(series)) return refuseUpgrade(socket);
     wss.handleUpgrade(req, socket, head, (ws) => {
+      guardWebSocket(ws);
       const wire = { resumed: false, channelOff: u.searchParams.get('channel') === 'off', origin: originParam(u), deliverOff: u.searchParams.get('deliver') === 'off', ...(series ? { series } : {}) };
       const conn = agentSocket(inbox, agent, { send: (t) => ws.send(t), close: (c, r) => ws.close(c, r) }, caller, u.searchParams.get('instance') ?? undefined, wire);
       // A connection that misses a heartbeat is gone, and presence follows within seconds.
@@ -304,7 +315,7 @@ export async function serve(opts: ServeOptions): Promise<RunningServer> {
       ws.on('message', (d) => { conn.message(String(d)).catch(() => ws.close(1011, 'the frame could not be handled')); });
       ws.on('close', () => { clearInterval(beat); conn.close(); });
     });
-  });
+  }
 
   await new Promise<void>((resolve, reject) => {
     server.once('error', (e: NodeJS.ErrnoException) => {

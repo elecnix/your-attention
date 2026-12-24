@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process';
 import http from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
 import { advertise, type Advertisement } from '../adapters/mdns.ts';
-import { guardUpgrade } from './upgrade-socket.ts';
+import { guardUpgrade, guardWebSocket, refuseUpgrade, upgradeUrl } from './upgrade-socket.ts';
 
 const HOP = new Set(['connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'host', 'content-length']);
 
@@ -15,9 +15,17 @@ function forwardHeaders(h: http.IncomingHttpHeaders): Record<string, string> {
   return out;
 }
 
-async function readBody(req: http.IncomingMessage): Promise<Buffer | undefined> {
+/** The body of a request, or `too-large` once it states or reaches more than `max` bytes. */
+async function readBody(req: http.IncomingMessage, max = Infinity): Promise<Buffer | undefined | 'too-large'> {
+  if (Number(req.headers['content-length'] ?? 0) > max) return 'too-large';
   const chunks: Buffer[] = [];
-  for await (const c of req) chunks.push(c as Buffer);
+  let size = 0;
+  // Leaving the loop early keeps the socket, which still has to carry the refusal.
+  for await (const c of req.iterator({ destroyOnReturn: false })) {
+    size += (c as Buffer).length;
+    if (size > max) return 'too-large';
+    chunks.push(c as Buffer);
+  }
   return chunks.length ? Buffer.concat(chunks) : undefined;
 }
 
@@ -50,7 +58,10 @@ export interface Running {
 export async function bridge(opts: { upstream: string; port: number; host?: string; mdns?: boolean }): Promise<Running> {
   const upstream = opts.upstream.replace(/\/$/, '');
   const auth = (req: http.IncomingMessage): string | undefined => req.headers.authorization;
+  // The caller's target goes after the upstream's address, so it has to be a path: `x://y/` would change the host.
+  const isPath = (target: string | undefined): target is string => target?.startsWith('/') === true;
   const server = http.createServer(async (req, res) => {
+    if (!isPath(req.url)) return void res.writeHead(400, { 'content-type': 'application/json' }).end('{"error":"the bridge takes a path of the inbox"}');
     try {
       const headers = forwardHeaders(req.headers);
       const a = auth(req);
@@ -58,7 +69,7 @@ export async function bridge(opts: { upstream: string; port: number; host?: stri
       const body = req.method === 'GET' || req.method === 'HEAD' ? undefined : await readBody(req);
       const ctl = new AbortController();
       res.on('close', () => ctl.abort());
-      await pipeResponse(res, await fetch(`${upstream}${req.url ?? '/'}`, { method: req.method, headers, body: body ? new Uint8Array(body) : undefined, signal: ctl.signal, redirect: 'manual' }));
+      await pipeResponse(res, await fetch(`${upstream}${req.url}`, { method: req.method, headers, body: body && body !== 'too-large' ? new Uint8Array(body) : undefined, signal: ctl.signal, redirect: 'manual' }));
     } catch (e) {
       if (!res.headersSent) res.writeHead(502, { 'content-type': 'application/json' }).end(JSON.stringify({ error: `the inbox behind this bridge did not answer: ${(e as Error).message}` }));
     }
@@ -66,14 +77,17 @@ export async function bridge(opts: { upstream: string; port: number; host?: stri
   const wss = new WebSocketServer({ noServer: true });
   server.on('upgrade', (req, socket, head) => {
     guardUpgrade(socket);
+    // `ws` refuses an address with a fragment, which no client sends in a request.
+    if (!isPath(req.url) || req.url.includes('#')) return refuseUpgrade(socket);
     const a = auth(req);
-    const up = new WebSocket(`${upstream.replace(/^http/, 'ws')}${req.url ?? '/'}`, { headers: a ? { authorization: a } : {} });
+    const up = new WebSocket(`${upstream.replace(/^http/, 'ws')}${req.url}`, { headers: a ? { authorization: a } : {} });
     up.on('error', () => socket.destroy());
     // The client's socket closes on every path, including one that never reaches the upstream, so this is where the
     // upstream gets let go. Waiting for the upstream connection's own close would leave a client that went away
     // mid-handshake holding an open connection to the inbox behind the bridge.
     socket.on('close', () => up.close());
     up.on('open', () => wss.handleUpgrade(req, socket, head, (ws) => {
+      guardWebSocket(ws);
       ws.on('message', (d) => { if (up.readyState === WebSocket.OPEN) up.send(String(d)); });
       up.on('message', (d) => { if (ws.readyState === WebSocket.OPEN) ws.send(String(d)); });
       up.on('close', () => ws.close());
@@ -138,13 +152,48 @@ type Frame =
   | { t: 'end'; id: string }
   | { t: 'cancel'; id: string };
 
+/** The close code for a frame that is not one of these. */
+const BAD_FRAME = 1008;
+
+/** The largest request body the relay takes. A frame carries it in base64, and `ws` closes a link whose frame passes
+ * 100 MiB, so this leaves room for the frame's other fields. The inbox itself takes 16 MB. */
+const MAX_RELAY_BODY = 64 * 1024 * 1024;
+
+const isHeaders = (h: unknown): boolean => !!h && typeof h === 'object' && !Array.isArray(h) && Object.values(h).every((v) => typeof v === 'string');
+
+/** One frame the other end sent, or nothing when the text is not one, with every field of its kind checked. */
+function readFrame(text: string): Frame | undefined {
+  let f: Record<string, unknown> | null;
+  try { f = JSON.parse(text) as typeof f; } catch { return undefined; }
+  if (!f || typeof f['id'] !== 'string') return undefined;
+  const fits = f['t'] === 'head' ? Number.isInteger(f['status']) && Number(f['status']) >= 200 && Number(f['status']) <= 599 && isHeaders(f['headers'])
+    : f['t'] === 'data' ? typeof f['chunk'] === 'string'
+    : f['t'] === 'req' ? typeof f['method'] === 'string' && typeof f['path'] === 'string' && f['path'].startsWith('/') && isHeaders(f['headers']) && ['string', 'undefined'].includes(typeof f['body'])
+    : f['t'] === 'end' || f['t'] === 'cancel';
+  return fits ? f as Frame : undefined;
+}
+
 export async function relayServer(opts: { port: number; host?: string; key: string }): Promise<Running> {
   const inboxes = new Map<string, WebSocket>();
-  const waiting = new Map<string, { res: http.ServerResponse; inbox: string }>();
+  // Each request waits on the socket it went to, so only that socket answers it, and its close ends it.
+  const waiting = new Map<string, { res: http.ServerResponse; ws: WebSocket }>();
   const sendTo = (ws: WebSocket, frame: Frame): boolean => {
     if (ws.readyState !== WebSocket.OPEN) return false;
     ws.send(JSON.stringify(frame));
     return true;
+  };
+  const refuse = (res: http.ServerResponse, status: 413 | 502, error: string): void => {
+    // The reason is given, since a head Node refused may have left its own on the response.
+    res.writeHead(status, status === 413 ? 'Payload Too Large' : 'Bad Gateway', { 'content-type': 'application/json', ...(status === 413 ? { connection: 'close' } : {}) }).end(JSON.stringify({ error }));
+  };
+  /** End the requests that wait on a socket which will answer no more. */
+  const leave = (ws: WebSocket): void => {
+    for (const [id, w] of waiting) {
+      if (w.ws !== ws) continue;
+      waiting.delete(id);
+      if (w.res.headersSent) w.res.end();
+      else refuse(w.res, 502, 'the inbox left the relay');
+    }
   };
   let next = 0;
   const server = http.createServer(async (req, res) => {
@@ -152,44 +201,64 @@ export async function relayServer(opts: { port: number; host?: string; key: stri
     const ws = m ? inboxes.get(m[1] ?? '') : undefined;
     if (!m || !ws) return void res.writeHead(404, { 'content-type': 'application/json' }).end('{"error":"no inbox with this id is connected to the relay"}');
     const id = String(++next);
-    waiting.set(id, { res, inbox: m[1] ?? '' });
+    waiting.set(id, { res, ws });
     res.on('close', () => { if (waiting.delete(id)) sendTo(ws, { t: 'cancel', id }); });
-    const body = req.method === 'GET' || req.method === 'HEAD' ? undefined : await readBody(req);
+    let body: Awaited<ReturnType<typeof readBody>>;
+    try {
+      if (req.method !== 'GET' && req.method !== 'HEAD') body = await readBody(req, MAX_RELAY_BODY);
+    } catch {
+      // The caller left before it sent the whole body. The response's close, above, tells the inbox to forget the request.
+      return;
+    }
+    // The inbox left while the body arrived, and the caller has its answer.
+    if (!waiting.has(id)) return;
+    if (body === 'too-large') {
+      waiting.delete(id);
+      return refuse(res, 413, `the relay takes a body of at most ${MAX_RELAY_BODY} bytes`);
+    }
     if (!sendTo(ws, { t: 'req', id, method: req.method ?? 'GET', path: m[2] || '/', headers: forwardHeaders(req.headers), body: body?.toString('base64') })) {
       waiting.delete(id);
-      if (!res.headersSent) res.writeHead(502, { 'content-type': 'application/json' }).end('{"error":"the inbox left the relay"}');
+      refuse(res, 502, 'the inbox left the relay');
     }
   });
   const wss = new WebSocketServer({ noServer: true });
   server.on('upgrade', (req, socket, head) => {
     guardUpgrade(socket);
-    const u = new URL(req.url ?? '/', 'http://relay');
+    const u = upgradeUrl(req.url, socket);
+    if (!u) return;
     const inbox = u.searchParams.get('inbox') ?? '';
     if (u.pathname !== '/connect' || req.headers['x-relay-key'] !== opts.key || !/^[\w-]{4,64}$/.test(inbox)) {
-      socket.end('HTTP/1.1 401 Unauthorized\r\n\r\n');
-      return;
+      return refuseUpgrade(socket, '401 Unauthorized');
     }
     wss.handleUpgrade(req, socket, head, (ws) => {
+      guardWebSocket(ws);
       inboxes.get(inbox)?.close();
       inboxes.set(inbox, ws);
+      const drop = (why: string): void => { ws.close(BAD_FRAME, why); leave(ws); };
       ws.on('message', (d) => {
-        const f = JSON.parse(String(d)) as Frame;
+        // `ws` still delivers what arrives between a close and its answer, and nothing after a refused frame counts.
+        if (ws.readyState !== WebSocket.OPEN) return;
+        const f = readFrame(String(d));
+        if (!f) return drop('not a relay frame');
         const w = waiting.get(f.id);
-        if (!w) return;
-        if (f.t === 'head') w.res.writeHead(f.status, f.headers);
-        else if (f.t === 'data') w.res.write(Buffer.from(f.chunk, 'base64'));
-        else if (f.t === 'end') { waiting.delete(f.id); w.res.end(); }
+        if (w?.ws !== ws) return;
+        if (f.t === 'head') {
+          // Node refuses a second head, and a header name or value no response can carry.
+          try { w.res.writeHead(f.status, f.headers); } catch { drop('a head no response can carry'); }
+        } else if (f.t === 'data') {
+          // A body with no head would reach the caller as a 200.
+          if (!w.res.headersSent) return drop('data before a head');
+          w.res.write(Buffer.from(f.chunk, 'base64'));
+        } else if (f.t === 'end') {
+          waiting.delete(f.id);
+          if (w.res.headersSent) w.res.end();
+          else refuse(w.res, 502, 'the inbox did not answer');
+        }
       });
       ws.on('close', () => {
-        if (inboxes.get(inbox) !== ws) return;
-        inboxes.delete(inbox);
-        // Requests in flight to this inbox end now, instead of waiting for nothing.
-        for (const [id, w] of waiting) {
-          if (w.inbox !== inbox) continue;
-          waiting.delete(id);
-          if (!w.res.headersSent) w.res.writeHead(502, { 'content-type': 'application/json' }).end('{"error":"the inbox left the relay"}');
-          else w.res.end();
-        }
+        if (inboxes.get(inbox) === ws) inboxes.delete(inbox);
+        // Requests in flight to this socket end now, instead of waiting for nothing.
+        leave(ws);
       });
     });
   });
@@ -220,7 +289,9 @@ export function relayClient(opts: { relay: string; key: string; inboxId: string;
     const sock = ws;
     sock.on('open', () => log(`offered at ${opts.relay.replace(/\/$/, '')}/i/${opts.inboxId}`));
     sock.on('message', async (d) => {
-      const f = JSON.parse(String(d)) as Frame;
+      if (sock.readyState !== WebSocket.OPEN) return;
+      const f = readFrame(String(d));
+      if (!f) return sock.close(BAD_FRAME, 'not a relay frame');
       if (f.t === 'cancel') return void open.get(f.id)?.abort();
       if (f.t !== 'req') return;
       const ctl = new AbortController();
