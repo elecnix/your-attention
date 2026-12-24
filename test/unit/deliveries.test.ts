@@ -256,7 +256,7 @@ describe('an answer that turns on a remote approval', () => {
       t.inbox.handOver(owner, 'c1', { to: 'claude:next' });
       await t.inbox.deliverAnswers();
       await settle();
-      assert.deepEqual(calls, [], 'no webhook hears of the answer while its approval waits');
+      assert.equal(calls.length, 0, 'no webhook hears of the answer while its approval waits');
       if (ending === 'a report') c.conn.message(JSON.stringify({ type: 'type-sent', id: c.ws.of('type')[0]!['id'], at: START }));
       else { t.clock.advance(WINDOW + 60_000); t.inbox.sweep(); }
       await new Promise((done) => setImmediate(done));
