@@ -1327,12 +1327,14 @@ export function App() {
         : current.html !== undefined
         ? h(HtmlCard, { key: current.id, card: current, onOpenError: openFailed(current.id), beforeComment: approvals, onSkip: skip, answerStays: () => answerStays(current),
           onForward: offersForward(current) ? (values, comment) => passOn(current, 'forward', values, comment) : undefined,
-          onHandOver: offersHandOver(current) ? (values, comment) => passOn(current, 'hand-over', values, comment) : undefined, allowed: !!(state.settings && state.settings.allowHtml), onAnswer: async (values, comment) => {
+          onHandOver: offersHandOver(current) ? (values, comment) => passOn(current, 'hand-over', values, comment) : undefined, allowed: !!(state.settings && state.settings.allowHtml), onAnswer: async (values, comment, { fromFrame = false } = {}) => {
           const images = pastedImages.payload(current.id);
           const comments = readRemarks(current.id);
+          // The page sends an approval with its own Send answer.
+          const approved = fromFrame ? {} : picksOf(current);
           // The card opens the next one now, as any other card does, and comes back if the inbox refuses.
           const entry = sendCard(current);
-          const res = await postAnswer(current.id, { values: { ...values, ...approvalValues(current, picksOf(current), approvalEdits[current.id]) }, comment, ...(comments.length ? { comments } : {}), version: current.version, ...(images.length ? { images } : {}), ...(revokeSecrets.length ? { revokeSecrets } : {}) });
+          const res = await postAnswer(current.id, { values: { ...values, ...approvalValues(current, approved, approvalEdits[current.id]) }, comment, ...(comments.length ? { comments } : {}), version: current.version, ...(images.length ? { images } : {}), ...(revokeSecrets.length ? { revokeSecrets } : {}) });
           if (!res.ok) { restore(current, entry, await refusal(res)); return false; }
           const saved = await res.json().catch(() => null);
           applyAnswer(current.id, saved);
