@@ -1246,27 +1246,40 @@ export class Inbox {
     if (size > MAX_CARD_BYTES) throw new InboxError(413, `the card is ${size} bytes, over the limit of ${MAX_CARD_BYTES}. Attach large content as a file`);
     // A card no triage hook screens reaches the person at once. An agent's ask or secret card waits for the hook.
     const screened = (kind === 'ask' || kind === 'secret') && caller.token !== '';
-    const shown = screened ? { card, first: false } : this.reached(card);
+    // With a hook to call, the first write already says that the card waits for it, so a refused write after that one
+    // never leaves a card that nobody checked open to the person.
+    const call = screened ? this.triageCall(card) : undefined;
+    const shown = call ? { card: call.card, first: false } : screened ? { card, first: false } : this.reached(card);
     // The files this post drops are listed right before the card stops listing them, so a stop between the two loses none.
     const kept = new Set(fileIds(attachments));
     const dropped = fileIds(before?.attachments).filter((f) => !kept.has(f));
     this.files.discardLater(dropped);
-    this.store.put('cards', id, shown.card);
-    this.store.index(id, searchText(card));
-    if (card.version === 1 && caller.token !== '') {
-      this.usage.record('cards');
-      this.usage.saw('tokens', caller.token);
-    }
-    if (card.follows && card.follows !== id) {
-      const prev = this.store.get<Card>('cards', card.follows);
-      if (prev) {
-        this.store.put('cards', prev.id, { ...prev, followedBy: id });
-        this.emit({ type: 'change', card: prev.id });
+    try {
+      this.store.put('cards', id, shown.card);
+      this.store.index(id, searchText(card));
+      if (card.version === 1 && caller.token !== '') {
+        this.usage.record('cards');
+        this.usage.saw('tokens', caller.token);
       }
+      if (card.follows && card.follows !== id) {
+        const prev = this.store.get<Card>('cards', card.follows);
+        if (prev) {
+          this.store.put('cards', prev.id, { ...prev, followedBy: id });
+          this.emit({ type: 'change', card: prev.id });
+        }
+      }
+    } catch (e) {
+      // The hook was never called, so the deadline ends the wait. The refused write may be the one that records the
+      // deadline, and writing the card again records it.
+      if (call && this.store.get<Card>('cards', id)?.version === card.version) {
+        try { this.store.put('cards', id, call.card); } catch { /* The agent hears the first refusal. */ }
+      }
+      throw e;
     }
     this.emit({ type: 'change', card: id });
     // Agent cards go through the card.created hook before the person sees them, and push once it lets them through.
-    if (screened) return { card: this.requestTriage(card), dropped };
+    if (call) call.send();
+    else if (screened) return { card: this.requestTriage(card), dropped };
     if (shown.first) this.pushNew(shown.card);
     return { card: shown.card, dropped };
   }
@@ -1470,26 +1483,39 @@ export class Inbox {
   /** `rescreen` is for a card that arrived while no extension was there, which a hook that connects later screens again. It is not new, so it never pushes. */
   private requestTriage(card: Card, rescreen = false): Card {
     if (rescreen && !card.pushed && hadReached(card)) card = { ...card, pushed: true };
-    const targets = [...this.extensions.values()].filter((e) => e.reg.hooks.includes('card.created'));
-    const now = this.now();
-    if (!targets.length) {
+    const call = this.triageCall(card);
+    if (!call) {
       // Fail-open when triage is down: the card goes straight to the person, and a returning extension screens it.
-      const shown = this.reached({ ...card, triage: { state: 'skipped' as const, reason: 'No triage extension was connected.', at: now } });
+      const shown = this.reached({ ...card, triage: { state: 'skipped' as const, reason: 'No triage extension was connected.', at: this.now() } });
       this.store.put('cards', card.id, shown.card);
       if (shown.first) this.pushNew(shown.card);
       return shown.card;
     }
+    this.store.put('cards', card.id, call.card);
+    this.emit({ type: 'change', card: card.id });
+    call.send();
+    return call.card;
+  }
+
+  /** The card as it waits for the card.created hook, and the call to each extension on that hook, which goes out once the
+   * card is stored. Undefined when no extension is on it. */
+  private triageCall(card: Card): { card: Card; send: () => void } | undefined {
+    const targets = [...this.extensions.values()].filter((e) => e.reg.hooks.includes('card.created'));
+    if (!targets.length) return undefined;
+    const now = this.now();
     const request = randomId(8);
     const deadline = now + Math.max(...targets.map((t) => t.reg.timeoutMs));
     const policy = targets.some((t) => t.reg.policy === 'fail-closed') ? 'fail-closed' as const : 'fail-open' as const;
     // A card the person already had keeps their state while this second check runs, so the badge says it is a re-check.
     const again = card.pushed === true;
     const next: Card = { ...card, triage: { state: 'pending', by: targets.map((t) => t.reg.name).join(', '), request, waiting: targets.map((t) => t.reg.name), deadline, policy, at: now, ...(again ? { again: true } : {}) } };
-    this.store.put('cards', card.id, next);
-    this.emit({ type: 'change', card: card.id });
-    const person = this.person();
-    for (const t of targets) t.send({ type: 'hook', version: HOOK_VERSION, id: request, hook: 'card.created', card: publicCard(next), deadline, person });
-    return next;
+    return {
+      card: next,
+      send: () => {
+        const person = this.person();
+        for (const t of targets) t.send({ type: 'hook', version: HOOK_VERSION, id: request, hook: 'card.created', card: publicCard(next), deadline, person });
+      },
+    };
   }
 
   /** An extension answers a card.created call. A pass may carry advice, which goes to the card's agent. */
@@ -3535,6 +3561,18 @@ export class Inbox {
   // ---- answers ----
 
   async answer(id: string, input: AnswerInput, handOver?: { to: string; note: string }): Promise<Answer> {
+    const uploads: { undo?: (() => Promise<void>) | undefined } = {};
+    try {
+      return await this.takeAnswer(id, input, handOver, uploads);
+    } catch (e) {
+      await uploads.undo?.();
+      throw e;
+    }
+  }
+
+  /** The steps of `answer`. `uploads.undo` takes the answer's images back, from the moment they are stored until the
+   * answer that lists them is. */
+  private async takeAnswer(id: string, input: AnswerInput, handOver: { to: string; note: string } | undefined, uploads: { undo?: (() => Promise<void>) | undefined }): Promise<Answer> {
     const posted = this.getCard(id);
     requireScalar(input.comment, 'comment');
     requireScalar(input.version, 'version');
@@ -3627,6 +3665,7 @@ export class Inbox {
     const request = posted.id.startsWith('pair-') && this.store.get<Pairing>('pairings', posted.id.slice('pair-'.length));
     if (request && input.images?.length) throw new InboxError(400, 'a pairing request takes a code, not images');
     const { images, refund } = await this.storeAnswerImages(posted, input.images);
+    uploads.undo = refund;
     let card: Card;
     try {
       // Storing images awaited, so another session may have claimed the card while the files were written. Read it
@@ -3724,13 +3763,19 @@ export class Inbox {
     for (const p of answer.previous) delete (p as Partial<Answer>).previous;
     // The card moves before the answer is stored, in the same turn, so the answer is only ever the new holder's.
     const move = handOver && personMove(handOver.to, handOver.note);
+    const held = card;
     try {
       if (move) card = this.writeMove(card, move);
       this.store.put('answers', id, answer);
     } catch (e) {
+      // Without the answer, the card goes back to its agent in this same step, so the person can send both again.
+      if (move && this.store.get<Answer>('answers', id)?.previous.length !== answer.previous.length) {
+        try { this.store.put('cards', id, held); } catch { /* The person hears the first refusal. */ }
+      }
       await refund();
       throw e;
     }
+    uploads.undo = undefined;
     for (const t of minted) this.store.put('otptickets', t.id, t);
     this.store.index(id, `${searchText(card)}\n${answerWords(answer)}`);
     this.usage.record('answers');
