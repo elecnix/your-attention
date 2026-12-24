@@ -1,8 +1,10 @@
-// Intake turns what an agent sends for a card into the content the inbox stores. It settles the body: the template it
-// is filled from, the widgets it places, and the record of both that the card keeps. It is pure, so a caller reads the
-// stored card and the catalog, and stores the result itself.
+// Intake turns what an agent sends for a card into the content the inbox stores: its body, with the record of the
+// template and widgets behind it, its tags, and the history of what it said before. It is pure, so a caller reads the
+// stored card, the catalog and the tag rules, and stores the result itself. The body and the tags are two calls, because
+// the inbox checks the drafted body and the attachments before it checks a tag.
 import { InboxError } from './errors.ts';
-import type { Card, NewCard, Template } from './types.ts';
+import { checkTagSide, keptTagFrom, mergeDefaultTags, ownTags, PRIORITY_TAG, priorityTagMessage } from './tags.ts';
+import type { Card, CardVersion, NewCard, Template } from './types.ts';
 import { distinctWidgets, expandWidgets, fill, type WidgetSource } from './widgets.ts';
 
 /** The saved parts a body may name. `template` throws for an unknown name, and `widget` for an unknown name or version. */
@@ -11,10 +13,13 @@ export interface Catalog {
   widget(name: string, version?: number): WidgetSource;
 }
 
-/** What the agent sent for the body. A `post` gives the whole card, whether it is new or posted again under its own id.
- * A `patch` gives the stored card with an edit to one field, to its pull requests, or to both. */
+/** A `post` gives the whole card, whether it is new or posted again under its own id. A `patch` gives the stored card
+ * with an edit to one field, to its pull requests, or to both. */
+export type RequestKind = 'post' | 'patch';
+
+/** What the agent sent for the body. */
 export interface BodyRequest extends Pick<NewCard, 'body' | 'template'> {
-  kind: 'post' | 'patch';
+  kind: RequestKind;
 }
 
 /** The fields of a card that its body decides, as the card stores them. */
@@ -45,4 +50,42 @@ function fillTemplate(asked: NonNullable<NewCard['template']>, catalog: Catalog)
   const v = asked.version === undefined ? t.versions.at(-1) : t.versions.find((x) => x.version === asked.version);
   if (!v) throw new InboxError(404, 'unknown template version');
   return { body: fill(v.source, asked.vars ?? {}), template: { name: t.name, version: v.version } };
+}
+
+/** What the inbox holds an agent's post to: the agent's default tags, by value, the most characters a tag key or value
+ * may have, and the card's level, which the refusal of a priority tag names. */
+export interface TagRules {
+  defaults: Record<string, string>;
+  limit: number;
+  level: string;
+}
+
+/** The tags a card stores, and who set each one. `rules` is absent for a card outside the tag rules, such as the
+ * inbox's own.
+ *
+ * A post's own tags are held to the rules, and go over the agent's defaults, which were held when they were written. The
+ * priority key is refused rather than dropped, so a caller that reads it back learns the level is the one place a card
+ * says how soon it needs an answer. A patch, and a card outside the rules, keep the tags they send. Any revision keeps
+ * the record of who set a tag for the keys the card still has. */
+export function draftTags(request: { kind: RequestKind; tags: NewCard['tags'] }, stored: Pick<Card, 'tagFrom'> | undefined, rules: TagRules | undefined): Pick<Card, 'tags' | 'tagFrom'> {
+  const tags = request.kind === 'patch' || !rules ? request.tags : underRules(ownTags(request.tags), rules);
+  return { tags, tagFrom: keptTagFrom(stored?.tagFrom, tags) };
+}
+
+function underRules(own: Record<string, string> | undefined, { defaults, limit, level }: TagRules): Card['tags'] {
+  for (const [k, v] of Object.entries(own ?? {})) {
+    if (k === PRIORITY_TAG) throw new InboxError(400, priorityTagMessage(level));
+    checkTagSide(k, `tag key ${k.slice(0, 20)}…`, limit);
+    checkTagSide(String(v ?? ''), `tag ${k}`, limit);
+  }
+  return mergeDefaultTags(defaults, own).tags;
+}
+
+const HISTORY_LIMIT = 20;
+
+/** The earlier versions a card keeps once a request revises `stored`: those it had, then what it says now. */
+export function draftHistory(stored: Card | undefined): CardVersion[] | undefined {
+  if (!stored) return undefined;
+  const { version, title, text, recommendation, body, html, options, multiple, questions, approvals, updatedAt: at } = stored;
+  return [...(stored.history ?? []), { version, title, text, recommendation, body, html, options, multiple, questions, approvals, at }].slice(-HISTORY_LIMIT);
 }

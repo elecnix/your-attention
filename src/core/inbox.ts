@@ -21,7 +21,8 @@ import { commandDifference, machineDifference, maskPassword, MAX_COMMAND_CHARS, 
 import { GRANT_MAX_MS, type AccessGrant, type SecretQuery, type SecretSources, type SourceInfo, type Candidate } from './secret-sources.ts';
 import { endReason, endSecret, initialCeiling, isGrantValue, MAX_RETENTION_MS, newSecretId, noteOpened, sameSealed, secretInfo, secretLive, TOMBSTONE_MS } from './secret-records.ts';
 import { MAX_DIAGRAMS, bodyProblemsMessage, checkDiagrams, diagramMessage, findDiagrams, requireChecked, type CheckedDiagrams, type DiagramCheck } from './diagrams.ts';
-import { draftBody, type Catalog } from './intake.ts';
+import { draftBody, draftHistory, draftTags, type Catalog, type RequestKind } from './intake.ts';
+import { checkTagSide, keptTagFrom, mergeDefaultTags, ownTags, PRIORITY_TAG, priorityTagMessage } from './tags.ts';
 import { BUILTIN_WIDGETS, placementMessage, placementsIn, respond, type WidgetSource } from './widgets.ts';
 import { WAITING_STATES, cardState, isWaiting, recipient } from './card-state.ts';
 import { clockOf, earlier, LiveIndexStorage, revokedUnannounced, type LiveCard, type LiveClock } from './live.ts';
@@ -38,7 +39,7 @@ import { DEFAULT_MAX_TAG_CHARS, MAX_PULL_REQUESTS, MAX_TAG_CHARS_LIMIT, MAX_TAGS
 import { GUIDANCE_BASELINE_VERSION, GUIDANCE_CHANGES, planRelease, type GuidanceChange } from './guidance-changes.ts';
 import { UNKNOWN_BUILD, type Build, type InboxKind } from './version.ts';
 import type {
-  Reassignment, AgentEvent, GuidanceQueued, GuidanceWoken, AnchoredComment, Answer, RemarkBlock, RemarkPlace, AnswerEvent, AskQuestion, Broadcast, Card, CardGuidance, CardState, CardVersion, CloseKind, DefaultTag, DefaultTags, DefaultTagsWrite, Delivery, Draft, ForwardedAnswer, Guidance, GuidanceEdit, NewCard, Origin, PageEvent, Pairing, Presence,
+  Reassignment, AgentEvent, GuidanceQueued, GuidanceWoken, AnchoredComment, Answer, RemarkBlock, RemarkPlace, AnswerEvent, AskQuestion, Broadcast, Card, CardGuidance, CardState, CloseKind, DefaultTag, DefaultTags, DefaultTagsWrite, Delivery, Draft, ForwardedAnswer, Guidance, GuidanceEdit, NewCard, Origin, PageEvent, Pairing, Presence,
   Attachment, NewAttachment, OutboxEntry, OutboxLiveness, SentClose, SentSummary, SentImage, Option, PersonPresence, Pin, PinChange, PresenceOrigin, PriorityLevel, PublicSubscription, PullRequest, RequireCardInput, RequireCardSettings, ResumeMode, Role, SentCard, Settings, Subscription, TagCount, Template, Token, CardKind, SpawnerRow, SpawnerSeen, StartRequest, StartView, StartWhy,
   FeedbackFinding, FeedbackVerdict, LateAnswer, OpenCards, Sealed, TriageFeedback, TriagePushback, SecretInfo, SecretRecord, CardReplace, ReturnNotice,
 } from './types.ts';
@@ -383,7 +384,6 @@ const INBOX: Caller = { token: '', role: 'owner' };
 const PAIRING_TTL_MS = 10 * 60 * 1000;
 const MAX_PENDING_PAIRINGS = 5;
 const CLOSE_KINDS = new Set<CloseKind>(['retracted', 'self-answered', 'answered-in-terminal', 'resolved']);
-const HISTORY_LIMIT = 20;
 /** How many triage pushbacks a card keeps, newest last. With full feedback on each, they stay under about 300 KB, a cap
  * of their own beside the card's, as history has. */
 const PUSHBACK_LIMIT = 10;
@@ -427,10 +427,6 @@ export const DEFAULT_PRIORITIES: PriorityLevel[] = [
   { id: 'soon', label: 'Decide soon', definition: 'The agent needs the answer before it finishes.', color: '#c9a100' },
   { id: 'later', label: 'Can wait', definition: 'The answer refines the work later.' },
 ];
-/** The tag key the inbox owns. A card's level is stored once, in its `priority`, and the tag filter reads that, so a tag
- * of this name could only say something the level does not: a card at `later` with `priority=P4` is how one sorted to
- * the bottom of the queue. No caller and no default tag sets it, and the filter takes a level of this inbox as its value. */
-export const PRIORITY_TAG = 'priority';
 /** The version of `DEFAULT_GUIDANCE`. It moves whenever that text changes, so a client reads the words it has not seen. */
 export const DEFAULT_GUIDANCE_VERSION = 11;
 /** The agent name on the card that proposes a release's default guidance. */
@@ -662,42 +658,6 @@ interface DefaultTagRow {
   token: string;
   agents: Record<string, Record<string, DefaultTag>>;
   at: number;
-}
-
-/**
- * The tags a card stores: the agent's default tags under the card's own. A key on the card wins, and a key the card
- * passes with an empty string drops that default for that card alone. Defaults past the tag limit lose, so the card's
- * own tags always fit. Returns the merged tags, and the keys the card took from the defaults.
- */
-export function mergeDefaultTags(defaults: Record<string, string>, own: Record<string, string> | undefined): { tags: Record<string, string> | undefined; inherited: string[] } {
-  const tags: Record<string, string> = {};
-  const inherited: string[] = [];
-  for (const [k, value] of Object.entries(defaults)) {
-    // A plain object answers `toString` for every key, so the card's own tags are read by their own key only.
-    const mine = own !== undefined && Object.hasOwn(own, k) ? own[k] : undefined;
-    if (mine === '') continue;
-    if (mine !== undefined) { tags[k] = String(mine); continue; }
-    tags[k] = value;
-    inherited.push(k);
-  }
-  for (const [k, value] of Object.entries(own ?? {})) {
-    // `in` would see `constructor` and `toString` on any object, so a tag by those names would be dropped.
-    if (Object.hasOwn(defaults, k) || value === '') continue;
-    tags[k] = String(value);
-  }
-  // The card's own tags come last in insertion order, so the defaults give way at the limit, and a card that names
-  // more than the limit is refused rather than cut.
-  while (Object.keys(tags).length > MAX_TAGS && inherited.length) delete tags[inherited.pop() as string];
-  if (Object.keys(tags).length > MAX_TAGS) throw new InboxError(400, `a card takes at most ${MAX_TAGS} tags, with its agent's defaults`);
-  return { tags: Object.keys(tags).length ? tags : undefined, inherited };
-}
-
-/** Which client set each tag, kept for the keys a card still carries after a revision. A repost may drop a tag, and
- * its record goes with it. */
-function keptTagFrom(from: Record<string, string> | undefined, tags: Record<string, string> | undefined): Record<string, string> | undefined {
-  if (!from || !tags) return undefined;
-  const kept = Object.entries(from).filter(([k]) => Object.hasOwn(tags, k));
-  return kept.length ? Object.fromEntries(kept) : undefined;
 }
 
 /** When a card.created extension last went away, so a reconnecting one screens only the cards that arrived since. */
@@ -1275,7 +1235,8 @@ export class Inbox {
     this.requireMachine(input);
     // The widget record is settled here, before the hook call that reads the card goes out, so triage receives the record
     // that the person's card shows.
-    const { body, template, widgets, responses } = draftBody({ kind: opts.revise === true ? 'patch' : 'post', body: input.body, template: input.template }, before, this.catalog);
+    const request: RequestKind = opts.revise === true ? 'patch' : 'post';
+    const { body, template, widgets, responses } = draftBody({ kind: request, body: input.body, template: input.template }, before, this.catalog);
     const secrets = body === undefined ? [] : secretInputs(String(body));
     if (body !== undefined && secrets.length) this.checkCandidates(String(body), before?.body);
     const privileged = body === undefined ? [] : this.checkPrivileged(privilegedActions(String(body)), secrets);
@@ -1308,25 +1269,8 @@ export class Inbox {
     // attachment, so the check reads the attachments the card will hold.
     const bodyProblems = body === undefined || !this.checkBody || this.clientChecks ? [] : this.checkBody(String(body), namedAttachments(attachments ?? []));
     if (bodyProblems.length) throw new InboxError(400, bodyProblemsMessage(bodyProblems));
-    const history: CardVersion[] = before
-      ? [...(before.history ?? []), { version: before.version, title: before.title, text: before.text, recommendation: before.recommendation, body: before.body, html: before.html, options: before.options, multiple: before.multiple, questions: before.questions, approvals: before.approvals, at: before.updatedAt }].slice(-HISTORY_LIMIT)
-      : [];
-    // A card's own tags are the ones the post asks the inbox to keep, so they are held to the tag limit here. A revision
-    // keeps the tags the card already carries, and an agent's default tags were held when they were written. The inbox's
-    // own cards take none. The priority key is refused rather than dropped, so a caller that reads it back learns the
-    // level is the one place a card says how soon it needs an answer.
-    if (caller.token !== '' && kind !== 'system' && opts.revise !== true) {
-      const limit = this.maxTagChars();
-      for (const [k, v] of Object.entries(ownTags(input.tags) ?? {})) {
-        if (k === PRIORITY_TAG) throw new InboxError(400, priorityTagMessage(priority));
-        this.checkTagSide(k, `tag key ${k.slice(0, 20)}…`, limit);
-        this.checkTagSide(String(v ?? ''), `tag ${k}`, limit);
-      }
-    }
-    // Every card an agent posts inherits its default tags, under the card's own. The inbox's own system cards keep none.
-    const mergedTags = caller.token === '' || kind === 'system' || opts.revise === true
-      ? { tags: input.tags }
-      : mergeDefaultTags(this.tagValues(caller.token, agent), ownTags(input.tags));
+    // The tags are checked here, after the body and the attachments, so a post with two faults hears of those first.
+    const { tags, tagFrom } = draftTags({ kind: request, tags: input.tags }, before, caller.token === '' || kind === 'system' ? undefined : { defaults: this.tagValues(caller.token, agent), limit: this.maxTagChars(), level: priority });
     const card: Card = {
       id,
       agent,
@@ -1363,16 +1307,15 @@ export class Inbox {
       secretMaxAge: input.secretMaxAge === undefined ? before?.secretMaxAge : Math.min(input.secretMaxAge, GRANT_MAX_MS),
       triage: before?.triage,
       pushback: before?.pushback,
-      history: history.length ? history : undefined,
+      history: draftHistory(before),
       broadcast: before?.broadcast,
       pushed: before ? hadReached(before) || undefined : undefined,
       origin: cleanOrigin(input.origin),
       from: input.from === undefined || input.from === null ? undefined : String(input.from).trim().slice(0, MAX_FROM_CHARS) || undefined,
       // A revision that names no series keeps the one the card was posted under, so the next run still finds it.
       ...(seriesOf(input.series) ?? before?.series ? { series: seriesOf(input.series) ?? before?.series } : {}),
-      tags: mergedTags.tags,
-      // A revision keeps the record of who set each tag for the keys the card still carries. A client never sends it.
-      tagFrom: keptTagFrom(before?.tagFrom, mergedTags.tags),
+      tags,
+      tagFrom,
       pullRequests,
       follows: input.follows ?? before?.follows,
       followedBy: before?.followedBy,
@@ -2503,9 +2446,9 @@ export class Inbox {
     for (const [k, raw] of Object.entries(tags)) {
       if (!k) throw new InboxError(400, 'each tag needs a key');
       if (k === PRIORITY_TAG) throw new InboxError(400, priorityTagMessage(this.effectivePriority(card)));
-      this.checkTagSide(k, `tag key ${k.slice(0, 20)}…`, limit);
+      checkTagSide(k, `tag key ${k.slice(0, 20)}…`, limit);
       const value = String(raw ?? '');
-      this.checkTagSide(value, `tag ${k}`, limit);
+      checkTagSide(value, `tag ${k}`, limit);
       if (value === '') {
         next.delete(k);
         from.delete(k);
@@ -2642,12 +2585,6 @@ export class Inbox {
   /** The most characters a tag key or value may have here: the setting, wherever a tag is written or shown. */
   private maxTagChars(): number {
     return tagLimit(this.storedSettings());
-  }
-
-  /** One tag key or value the inbox is asked to keep, refused past the limit with a sentence that names the setting and
-   * its value, so the agent that wrote it knows which number to fit and where the number comes from. */
-  private checkTagSide(side: string, what: string, limit = this.maxTagChars()): void {
-    if (side.length > limit) throw new InboxError(400, `${what} is ${side.length} characters, past this inbox's maxTagChars setting of ${limit}`);
   }
 
   /** The require-a-card rule as the inbox holds it, defaulted rather than absent. A rule stored before the schedule
@@ -4978,10 +4915,10 @@ export class Inbox {
       for (const [k, v] of Object.entries(input.tags)) {
         if (!k) throw new InboxError(400, 'each tag needs a key');
         if (k === PRIORITY_TAG) throw new InboxError(400, priorityTagMessage());
-        this.checkTagSide(k, `tag key ${k.slice(0, 20)}…`, limit);
+        checkTagSide(k, `tag key ${k.slice(0, 20)}…`, limit);
         const value = String(v ?? '');
         if (!value) throw new InboxError(400, `tag ${k} has an empty value: leave it out, or remove it`);
-        this.checkTagSide(value, `tag ${k}`, limit);
+        checkTagSide(value, `tag ${k}`, limit);
         tags[k] = { value, from };
       }
     }
@@ -6468,14 +6405,6 @@ function answerWords(answer: Answer | undefined): string {
   return [answer.comment, ...(answer.comments ?? []).flatMap((c) => [c.quote, c.quoteEnd, c.where?.file, c.where?.under, c.text])].filter(Boolean).join('\n');
 }
 
-/** What a caller hears when it tries to write the inbox's priority tag, or to filter on a value that is not a level.
- * A card's level is the one place a card says how soon it needs an answer, and the tag filter reads that level, so a tag
- * of the same name could only disagree with it. `level` names the level the card is at, when the caller is writing one. */
-function priorityTagMessage(level?: string): string {
-  const reads = `the priority tag belongs to the inbox: a card's level is its priority, and the search reads that as priority=<level>`;
-  return level === undefined ? reads : `${reads}, which is priority=${level} on this card`;
-}
-
 /** The value of a `priority=<level>` tag filter, or undefined when the filter names another key. The value is a level of
  * this inbox, which the inbox names in the refusal rather than answering with the empty list a typo also gives. */
 function priorityFilterOf(tag: string, levels: PriorityLevel[]): string | undefined {
@@ -6589,12 +6518,6 @@ const ORIGIN_FIELDS = ['harness', 'session', 'name', 'handle', 'host', 'machine'
 /** The origin fields a presence row keeps: what labels a session on a card, what opens its pane, and the workspace the
  * Agents section groups it by. The tab label stays a card's, since the list groups by the workspace alone. */
 const PRESENCE_ORIGIN_FIELDS = ['harness', 'session', 'name', 'handle', 'host', 'machine', 'herdrPane', 'herdrWorkspace'] as const;
-
-/** A post's tags as the merge reads them: an object of values, or nothing. A client that sends anything else keeps the
- * tags it sent on the card, as it always did. */
-function ownTags(tags: unknown): Record<string, string> | undefined {
-  return tags && typeof tags === 'object' && !Array.isArray(tags) ? (tags as Record<string, string>) : undefined;
-}
 
 /** One pull request an agent names on a card: the owner, the repo and the number, and nothing else. The identifier is
  * all the inbox keeps, because GitHub holds the title, the address and the state, and they go stale here. */
