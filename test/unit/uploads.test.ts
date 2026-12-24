@@ -2,8 +2,9 @@
 // file counts for, what two uploads at once may take, and what is left when one of them fails.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { Inbox, InboxError, MIN_FILE_CHARGE } from '../../src/core/inbox.ts';
+import { Inbox, InboxError } from '../../src/core/inbox.ts';
 import { MemoryBlobs, MemoryStorage } from '../../src/core/storage.ts';
+import { MIN_FILE_CHARGE } from '../../src/core/uploads.ts';
 import type { Attachment, NewAttachment } from '../../src/core/types.ts';
 import { agent } from './fixture.ts';
 

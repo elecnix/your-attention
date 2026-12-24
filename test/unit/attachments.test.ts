@@ -3,8 +3,9 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { namedAttachments, plannedAttachments, typeFromName } from '../../src/core/attachments.ts';
-import { Inbox, InboxError, MIN_FILE_CHARGE, type Caller } from '../../src/core/inbox.ts';
+import { Inbox, InboxError, type Caller } from '../../src/core/inbox.ts';
 import { MemoryBlobs, MemoryStorage } from '../../src/core/storage.ts';
+import { MIN_FILE_CHARGE } from '../../src/core/uploads.ts';
 import type { NewAttachment, NewCard } from '../../src/core/types.ts';
 import { agent, httpInbox } from './fixture.ts';
 
