@@ -36,8 +36,9 @@ function firstStep(event: Event): { status: number | null; output: string } {
   assert.doesNotMatch(script, /\$\{\{/, 'a value from the event reaches the script through env alone');
   const env = Object.fromEntries([...first.matchAll(/^ {10}(\w+): \$\{\{(.+)\}\}$/gm)]
     .map((m) => [m[1]!, expression(m[2]!, event)]));
-  // GitHub's default shell for a run step is `bash -e`.
-  const r = spawnSync('bash', ['-e', '-c', script], { env: { PATH: process.env.PATH, ...env }, encoding: 'utf8' });
+  // GitHub's default shell for a run step is `bash -e`. Node gives a child a socket for stdin, which bash takes for a
+  // remote shell and reads .bashrc, and the macOS runner's .bashrc prints a Homebrew error with no HOME.
+  const r = spawnSync('bash', ['--norc', '-e', '-c', script], { env: { PATH: process.env.PATH, ...env }, encoding: 'utf8' });
   return { status: r.status, output: r.stdout + r.stderr };
 }
 
