@@ -454,6 +454,31 @@ function BodyCheck({ body, onParsed }) {
   return h('div', { hidden: true, 'data-body-check': '' }, h(Renderer, { response: body, library: parseOnlyLibrary(), onParseResult: (p) => p && p.meta && onParsed(p) }));
 }
 
+/** Draws what `draw` returns. What it computes then runs inside the boundary above it, which App's own render is not. */
+export const Drawn = ({ draw }) => draw();
+
+/** Keeps a card the page cannot draw from taking the queue, the bar and every other card with it. The line that stands in
+ * its place still dismisses it, and `line` replaces the whole stand-in where the card is only part of another's pane.
+ * Opening another card, or a new version of this one, draws again. Nothing goes to the card's agent: the fault may be the
+ * page's own, and a report would take a live question from the person. */
+export class CardBoundary extends React.Component {
+  state = { at: null, failed: false };
+  static getDerivedStateFromProps({ card }, state) {
+    const at = `${card.id}:${card.version}`;
+    return state.at === at ? null : { at, failed: false };
+  }
+  static getDerivedStateFromError() { return { failed: true }; }
+  render() {
+    const { card, line, onDismiss, children } = this.props;
+    if (!this.state.failed) return children;
+    if (line) return h('div', { className: 'note warn' }, line);
+    return h('div', { className: 'focus-card', 'data-card': card.id },
+      h('h2', { className: 'card-title' }, typeof card.title === 'string' ? card.title : ''),
+      h('div', { className: 'note warn', role: 'alert' }, 'The page couldn\'t draw this card.'),
+      !card.closed && h('button', { type: 'button', className: 'btn', onClick: onDismiss }, 'Dismiss'));
+  }
+}
+
 // One rendered card. Its initial state is read once, so later renders keep what you typed.
 // A body may not draw whole: one stored before your own inbox checked bodies, for which the inbox sends `bodyFallback`,
 // or one the hosted inbox took unchecked. For that one the page finds the faults itself, draws the same fallback, and
