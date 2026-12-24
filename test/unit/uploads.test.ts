@@ -2,11 +2,11 @@
 // file counts for, what two uploads at once may take, and what is left when one of them fails.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { Inbox, InboxError } from '../../src/core/inbox.ts';
+import { Inbox } from '../../src/core/inbox.ts';
 import { MemoryBlobs, MemoryStorage } from '../../src/core/storage.ts';
 import { MIN_FILE_CHARGE, Uploads } from '../../src/core/uploads.ts';
 import type { Attachment, NewAttachment } from '../../src/core/types.ts';
-import { agent } from './fixture.ts';
+import { agent, refused } from './fixture.ts';
 
 const K = MIN_FILE_CHARGE;
 const image = (bytes: number, more: Partial<NewAttachment> & { field?: string } = {}): NewAttachment & { field?: string } => ({ src: `data:image/png;base64,${Buffer.alloc(bytes, 1).toString('base64')}`, ...more });
@@ -57,11 +57,7 @@ for (const { way, what, save, key } of WAYS) {
 
     it('fit up to the lifetime limit, and are refused one byte past it with nothing charged or stored', async () => {
       const s = setup(2 * K);
-      await assert.rejects(save(s, [image(K), image(K + 1)]), (e: unknown) => {
-        assert.ok(e instanceof InboxError);
-        assert.deepEqual([e.status, e.message], [413, `these ${what} are ${2 * K + 1} bytes, and this inbox has stored 0 of its lifetime limit of ${2 * K} bytes`]);
-        return true;
-      });
+      await assert.rejects(save(s, [image(K), image(K + 1)]), refused(413, `these ${what} are ${2 * K + 1} bytes, and this inbox has stored 0 of its lifetime limit of ${2 * K} bytes`));
       assert.deepEqual([s.puts.length, s.inbox.uploads().used], [0, 0]);
       await save(s, [image(K), image(K)]);
       assert.equal(s.inbox.uploads().used, 2 * K);
@@ -89,20 +85,22 @@ for (const { way, what, save, key } of WAYS) {
 }
 
 describe('the reference a stored file gets', () => {
-  it('names a card\'s file and its type as the card shows it, with its alt text cut', async () => {
-    const s = setup();
-    const refs = await WAYS[0]!.save(s, [image(1, { name: 'a/b.txt', alt: 'x'.repeat(301) }), image(1)]);
-    assert.deepEqual(refs.map(({ id: _, ...r }) => r), [{ name: 'a_b.txt', type: 'image/png', size: 1, alt: 'x'.repeat(300) }, { name: 'attachment-2', type: 'image/png', size: 1, alt: undefined }]);
-    assert.deepEqual(Object.keys(refs[1]!), ['id', 'name', 'type', 'size', 'alt']);
-    assert.deepEqual(s.puts.map((p) => p.type), ['image/png', 'image/png']);
-  });
-
-  it('names an answer\'s image and the field it was pasted into', async () => {
-    const s = setup();
-    const refs = await WAYS[1]!.save(s, [image(1, { name: 'shot.png', field: 'f'.repeat(81) }), { src: image(1).src.replace('png', 'jpeg') }]);
-    assert.deepEqual(refs.map(({ id: _, ...r }) => r), [{ name: 'shot.png', type: 'image/png', size: 1, field: 'f'.repeat(80) }, { name: 'pasted-2.jpg', type: 'image/jpeg', size: 1 }]);
-    assert.deepEqual(Object.keys(refs[1]!), ['id', 'name', 'type', 'size']);
-  });
+  const jpeg = { src: image(1).src.replace('png', 'jpeg') };
+  const cases: [string, (typeof WAYS)[number], (NewAttachment & { field?: string })[], object[], string[]][] = [
+    ['a card\'s file and its type as the card shows it, with its alt text cut', WAYS[0]!, [image(1, { name: 'a/b.txt', alt: 'x'.repeat(301) }), image(1)],
+      [{ name: 'a_b.txt', type: 'image/png', size: 1, alt: 'x'.repeat(300) }, { name: 'attachment-2', type: 'image/png', size: 1, alt: undefined }], ['id', 'name', 'type', 'size', 'alt']],
+    ['an answer\'s image and the field it was pasted into', WAYS[1]!, [image(1, { name: 'shot.png', field: 'f'.repeat(81) }), jpeg],
+      [{ name: 'shot.png', type: 'image/png', size: 1, field: 'f'.repeat(80) }, { name: 'pasted-2.jpg', type: 'image/jpeg', size: 1 }], ['id', 'name', 'type', 'size']],
+  ];
+  for (const [what, way, files, expected, keys] of cases) {
+    it(`names ${what}`, async () => {
+      const s = setup();
+      const refs = await way.save(s, files);
+      assert.deepEqual(refs.map(({ id: _, ...r }) => r), expected);
+      assert.deepEqual(Object.keys(refs[1]!), keys);
+      assert.deepEqual(s.puts.map((p) => p.type), refs.map((r) => r.type));
+    });
+  }
 
   it('is missing when the name of a card\'s file cannot be read, and then no file is left and nothing is charged', async () => {
     const s = setup();

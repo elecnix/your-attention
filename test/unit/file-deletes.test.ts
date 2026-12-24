@@ -2,7 +2,7 @@
 // left after a crash. A file is on a record, or it waits for a purge, and a purge deletes no file a record lists.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { Inbox, PURGE_AFTER_MS, SENT_KEEP_MS } from '../../src/core/inbox.ts';
+import { Inbox, PURGE_AFTER_MS, ROOM_RETRY_MS, SENT_KEEP_MS } from '../../src/core/inbox.ts';
 import { MemoryBlobs, MemoryStorage } from '../../src/core/storage.ts';
 import type { Answer, Card, NewAttachment, SentCard } from '../../src/core/types.ts';
 import { MIN_FILE_CHARGE } from '../../src/core/uploads.ts';
@@ -59,7 +59,7 @@ function setup() {
   const purgeAgain = async (by = inbox) => { store.fails = false; store.wait = undefined; await by.purge(); };
   /** Hold the deletes that start now, and return how to let them end. */
   const hold = () => { let go!: () => void; store.wait = new Promise((r) => { go = r; }); return () => { store.wait = undefined; go(); }; };
-  return { inbox, files, store, records, log, start, post, listed, waiting, purgeAgain, hold, advance: (ms: number) => { t += ms; } };
+  return { inbox, files, store, records, log, start, post, listed, waiting, purgeAgain, hold, advance: (ms: number) => (t += ms) };
 }
 type Setup = ReturnType<typeof setup>;
 
@@ -110,47 +110,39 @@ describe('a refused write whose files the store fails to delete', () => {
 });
 
 describe('a storage that refuses one write', () => {
-  for (const [name, first] of [['a new card', false], ['a card that has a file', true]] as const) {
-    it(`of a post to ${name} never leaves the card with a file that is gone, or a charge for a file it does not keep`, async () => {
+  const yours = { to: 's2', note: 'yours' };
+  const empty = (s: Setup) => { s.inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'q' }); };
+  const revised = (s: Setup) => s.records.get<Card>('cards', 'c1')?.title === 'revised';
+  const answered = (s: Setup) => s.records.get('answers', 'c1') !== undefined;
+  /** What the write is, what the inbox has before it, the write with one file, and whether it was saved. */
+  const cases: [string, (s: Setup) => unknown, (s: Setup) => Promise<unknown>, (s: Setup) => boolean][] = [
+    ['a post to a new card', () => {}, (s) => s.post('c1', [image('new')], 'revised'), revised],
+    ['a post to a card that has a file', (s) => s.post('c1', [image('old')]), (s) => s.post('c1', [image('new')], 'revised'), revised],
+    ['an answer', empty, (s) => s.inbox.answer('c1', { images: [image('one')] }), answered],
+    ['an answer that hands its card over', empty, (s) => s.inbox.answer('c1', { images: [image('one')] }, yours), answered],
+  ];
+  for (const [what, before, write, saved] of cases) {
+    it(`of ${what} never leaves a record with a file that is gone, or a charge for a file no record keeps`, async () => {
       let refused = 0;
       for (let at = 1; ; at++) {
         const s = setup();
-        if (first) await s.post('c1', [image('old')]);
+        await before(s);
+        const charged = s.inbox.uploads().used;
         s.log.writes.length = 0;
         s.log.refuses = (_, n) => n === at;
-        const error = await s.post('c1', [image('new')], 'revised').then(() => undefined, (e: Error) => e);
+        const error = await write(s).then(() => undefined, (e: Error) => e);
         if (s.log.writes.length < at) break;
         s.log.refuses = () => false;
         refused++;
-        assert.match(error?.message ?? 'no error', /the storage is full/, `write ${at}`);
+        const which = `write ${at}: ${s.log.writes[at - 1]}`;
+        assert.match(error?.message ?? 'no error', /the storage is full/, which);
         await s.inbox.purge();
-        const saved = s.records.get<Card>('cards', 'c1')?.title === 'revised';
-        assert.deepEqual([[...s.files].sort(), s.waiting()], [s.listed().sort(), []], `write ${at}: ${s.log.writes[at - 1]}`);
-        assert.equal(s.inbox.uploads().used, ((first ? 1 : 0) + (saved ? 1 : 0)) * K, `write ${at}: ${s.log.writes[at - 1]}`);
+        assert.deepEqual([[...s.files].sort(), s.waiting()], [s.listed().sort(), []], which);
+        assert.equal(s.inbox.uploads().used, charged + (saved(s) ? K : 0), which);
       }
       assert.ok(refused > 3, `${refused} writes`);
     });
   }
-
-  for (const [what, handOver] of [['an answer', undefined], ['an answer that hands its card over', { to: 's2', note: 'yours' }]] as const) it(`of ${what} never leaves it with an image that is gone, or a charge for an image it does not keep`, async () => {
-    let refused = 0;
-    for (let at = 1; ; at++) {
-      const s = setup();
-      s.inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'q' });
-      s.log.writes.length = 0;
-      s.log.refuses = (_, n) => n === at;
-      const error = await s.inbox.answer('c1', { images: [image('one')] }, handOver).then(() => undefined, (e: Error) => e);
-      if (s.log.writes.length < at) break;
-      s.log.refuses = () => false;
-      refused++;
-      assert.match(error?.message ?? 'no error', /the storage is full/, `write ${at}`);
-      await s.inbox.purge();
-      const saved = s.records.get('answers', 'c1') !== undefined;
-      assert.deepEqual([[...s.files].sort(), s.waiting()], [s.listed().sort(), []], `write ${at}: ${s.log.writes[at - 1]}`);
-      assert.equal(s.inbox.uploads().used, saved ? K : 0, `write ${at}: ${s.log.writes[at - 1]}`);
-    }
-    assert.ok(refused > 2, `${refused} writes`);
-  });
 
   it('of the list leaves a refused post its own reason, deletes its file and gives its bytes back', async () => {
     const s = setup();
@@ -366,6 +358,14 @@ describe('a purge of many cards', () => {
     const inbox = s.start({ storageLimitBytes: Math.floor(s.records.bytes() / 0.8) - 10 });
     assert.deepEqual(await inbox.purge(), { removed: 1 });
     assert.equal(s.records.get('meta', 'purge-continue'), undefined);
+  });
+
+  it('comes back later when the storage is still full after it, and not at once', async () => {
+    const s = setup();
+    await s.post('c1', [image('one')]);
+    const now = s.advance(1_000);
+    assert.deepEqual(await s.start({ storageLimitBytes: 100 }).purge(), { removed: 1 });
+    assert.deepEqual(s.records.get('meta', 'purge-continue'), { at: now + ROOM_RETRY_MS });
   });
 
   it('forgets no file when a write fails while it makes room', async () => {
