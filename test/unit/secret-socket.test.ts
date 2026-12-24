@@ -20,6 +20,10 @@ const socketDirOf = (runtimeDir: string): string => socketDir({ XDG_RUNTIME_DIR:
  * leaves these tests as they are. */
 const runtime = (): string => fs.mkdtempSync(path.join(fs.realpathSync('/tmp'), 'ya-sk-'));
 
+/** What a shell's command wrote to stderr. A shell whose inherited locale is not installed warns about it first, which
+ * says nothing about the command. */
+const said = (stderr: string): string => stderr.replace(/^[^\n]*warning: setlocale: [^\n]*\n/gm, '');
+
 describe('the secrets socket of the Claude Code channel', { skip: process.platform === 'win32' }, () => {
   it('hands out a token only while a grant lives, and each token reads the variables once', async () => {
     const dir = runtime();
@@ -189,18 +193,18 @@ true`);
     const run = spawnSync('bash', ['-c', rewrite('printf "%s" "$K"; cd /; false', '/run/s.sock', 'tok', reader) + '\npwd'], { encoding: 'utf8' });
     assert.equal(run.status, 0);
     assert.equal(run.stdout, 'value-not-real/\n', 'the cd still holds after the command');
-    assert.equal(run.stderr, 'Exit code 1\n');
+    assert.equal(said(run.stderr), 'Exit code 1\n');
     // A command that runs exit itself skips the tail, and the EXIT trap reports it the same way, in both shells.
     for (const shell of ['bash', 'zsh']) {
       if (spawnSync(shell, ['-c', 'true']).error) continue;
       const exited = spawnSync(shell, ['-c', rewrite('printf "%s" "$K"; exit 3', '/run/s.sock', 'tok', reader)], { encoding: 'utf8' });
       assert.equal(exited.status, 0, shell);
       assert.equal(exited.stdout, 'value-not-real', shell);
-      assert.equal(exited.stderr, 'Exit code 3\n', shell);
+      assert.equal(said(exited.stderr), 'Exit code 3\n', shell);
     }
     const ok = spawnSync('bash', ['-c', rewrite('true', '/run/s.sock', 'tok', reader)], { encoding: 'utf8' });
     assert.equal(ok.status, 0);
-    assert.equal(ok.stderr, '', 'a command that succeeds reports nothing');
+    assert.equal(said(ok.stderr), '', 'a command that succeeds reports nothing');
   });
 
   it('gives a background command the variables too, since secret-post masks the tool that reads its output', async () => {

@@ -19,11 +19,12 @@ describe('the secrets an agent holds in the terminal', () => {
       held({ source: { name: 'age', instance: 'laptop', candidate: 'ollama' } }),
       held({ id: 'k2', name: 'DATABASE_URL', scope: 'session', case: 'cd34' }),
     ];
-    const t = text();
+    // The times are spelled as the machine's locale spells them, and their length moves where a line wraps, so the
+    // matches read the text with its line breaks collapsed. A bullet starts each secret, and no match crosses one.
+    const t = text().replace(/\s+/g, ' ');
     assert.match(t, /Secrets this agent holds/);
     assert.match(t, /OLLAMA_API_KEY/);
-    assert.match(t, /received .*from "this card", until/);
-    assert.match(t, /from\s+age on\s+laptop/);
+    assert.match(t, /OLLAMA_API_KEY received [^•]*from "this card", until [^•]*from age on laptop/);
     assert.match(t, /DATABASE_URL/);
     assert.doesNotMatch(t, /DATABASE_URL.*from age/);
   });
