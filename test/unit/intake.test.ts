@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { InboxError } from '../../src/core/errors.ts';
-import { draftAttachments, draftBody, draftHistory, draftTags, type BodyContent, type Catalog, type TagRules } from '../../src/core/intake.ts';
+import { draftAttachments, draftBody, draftCard, draftHistory, draftTags, type BodyContent, type Catalog, type TagRules } from '../../src/core/intake.ts';
+import { cleanOrigin, connectionOrigin } from '../../src/core/origin.ts';
 import type { Attachment, Card, NewAttachment } from '../../src/core/types.ts';
 
 const WIDGETS: Record<string, { source: string; response?: string }> = {
@@ -194,5 +195,18 @@ describe('the attachments of a card an agent sends', () => {
     refusal([{ src: 'http://', type: 'text/html' }], /^attachment 1: src must be an https URL, or a data: URL posted through postCardWithFiles$/);
     refusal([{ src: 'https://', type: 'text/html' }], /^attachment 1: type must be image\/png, image\/jpeg, image\/gif, image\/webp, application\/pdf, and the name/);
     refusal([{ src: 'https://', name: 'a.png' }], /^attachment 1: src is not a valid URL$/);
+  });
+});
+
+describe('the parts and facts the inbox hands over for a card', () => {
+  it('put the holder of the code keys on a card with a one-time code, whoever held them before', () => {
+    const facts = { id: 'c1', token: 'ta', now: 1, priority: 'soon', answered: false, otpHolder: 'now' };
+    const parts = { body: undefined, template: undefined, widgets: undefined, responses: undefined, attachments: undefined, tags: undefined, tagFrom: undefined, secrets: [], privileged: [] };
+    const stored = { ...draftCard({ agent: 's1', title: 'q' }, undefined, facts, { ...parts, otp: [] }), otpHolder: 'before' };
+    assert.equal(draftCard({ agent: 's1', title: 'q' }, stored, facts, { ...parts, otp: ['code'] }).otpHolder, 'now');
+  });
+
+  it('take the short name of a host, from a card and from a connection', () => {
+    assert.deepEqual([cleanOrigin({ host: 'mini.local' }), connectionOrigin({ host: 'mini.local' })], [{ host: 'mini' }, { host: 'mini' }]);
   });
 });

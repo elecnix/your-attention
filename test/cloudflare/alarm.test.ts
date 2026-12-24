@@ -8,7 +8,7 @@ import { describe, it, type TestContext } from 'node:test';
 import { call, FakeSocket, init, openSocket, runtime } from './object-harness.ts';
 
 const { InboxObject } = await import('../../src/cloudflare/inbox-object.ts');
-const { STORAGE_HEADROOM } = await import('../../src/core/inbox.ts');
+const { SENT_KEEP_MS, STORAGE_HEADROOM } = await import('../../src/core/inbox.ts');
 
 type Rt = ReturnType<typeof runtime>;
 
@@ -130,6 +130,23 @@ describe('the alarm of the Durable Object', () => {
       assert.equal((await call(woken, 'GET', '/v1/cards/a3', owner)).status, 200, 'a card the room did not need stays its 30 days');
       assert.ok(log.lines.some((l) => l['event'] === 'alarm-stage-failed' && l['stage'] === 'sweep'), 'the failed stage is logged');
     } finally { log.restore(); }
+  });
+
+  it('deletes the image of an old sent card in the run its 30 days set, with nothing else due', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: 1_000_000_000 });
+    const rt = runtime();
+    const obj = rt.make();
+    const owner = await init(obj);
+    const sent = await call(obj, 'POST', '/v1/send', owner, { agent: 'gone', text: 'look', images: [{ src: 'data:image/png;base64,AA==' }] });
+    assert.equal(sent.status, 201);
+    assert.equal(rt.blobs.size, 1);
+    const due = Date.now() + SENT_KEEP_MS;
+    await runFor(obj, rt, t, SENT_KEEP_MS - 1);
+    assert.deepEqual([rt.blobs.size, rt.alarm()], [1, undefined]);
+    await call(obj, 'GET', '/v1/state', owner);
+    assert.equal(rt.alarm(), due, 'the sent card sets the alarm');
+    await runFor(obj, rt, t, due - Date.now());
+    assert.equal(rt.blobs.size, 0);
   });
 
   it('retries a deadline that stays overdue on a slow clock, and counts the overdue runs', async (t) => {

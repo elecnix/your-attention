@@ -59,6 +59,8 @@ export function changeSteps(card: Card): { version: number; fields: { label: str
 /** The card id of a link to this inbox's own card address, such as http://host:4815/#card=<id>, else undefined. */
 export function ownCardId(href: string, here: string): string | undefined;
 export function optionId(option: { id?: string; label: string }): string;
+/** The card without `options` a client cannot draw. */
+export function readableCard<T extends { options?: unknown }>(card: T): T;
 /** A pick's value: the option's id and its label. */
 export function optionValue(option: { id?: string; label: string }): string;
 /** Whether a recommendation starts with this label, then a sentence end, a comma, a colon or the end of the text. */

@@ -22,10 +22,13 @@ import { GRANT_MAX_MS, type AccessGrant, type SecretQuery, type SecretSources, t
 import { endReason, endSecret, initialCeiling, isGrantValue, MAX_RETENTION_MS, newSecretId, noteOpened, sameSealed, secretInfo, secretLive, TOMBSTONE_MS } from './secret-records.ts';
 import { MAX_DIAGRAMS, bodyProblemsMessage, checkDiagrams, diagramMessage, findDiagrams, requireChecked, type CheckedDiagrams, type DiagramCheck } from './diagrams.ts';
 import { attachmentName, attachmentType, checkAttachmentCount, cleanName, namedAttachments, plannedAttachments, typeFromName } from './attachments.ts';
-import { draftAttachments, draftBody, draftHistory, draftTags, type Catalog, type RequestKind } from './intake.ts';
+import { cardHeading, checkFields, draftAttachments, draftBody, draftCard, draftTags, patchRequest, type Catalog, type RequestKind } from './intake.ts';
+import { cleanOrigin, connectionOrigin } from './origin.ts';
+import { checkPullRequests } from './pull-requests.ts';
+import { seriesOf } from './series.ts';
 import { checkTagSide, keptTagFrom, mergeDefaultTags, PRIORITY_TAG, priorityTagMessage, tagObject } from './tags.ts';
-import { BUILTIN_WIDGETS, placementMessage, placementsIn, respond, type WidgetSource } from './widgets.ts';
-import { WAITING_STATES, cardState, isWaiting, recipient } from './card-state.ts';
+import { BUILTIN_WIDGETS, respond, type WidgetSource } from './widgets.ts';
+import { WAITING_STATES, cardState, hadReached, isWaiting, recipient } from './card-state.ts';
 import { clockOf, earlier, LiveIndexStorage, revokedUnannounced, type LiveCard, type LiveClock } from './live.ts';
 import { PinLock } from './pin.ts';
 import { PasskeyLock } from './passkey.ts';
@@ -33,15 +36,16 @@ import { HOST, pairingHosts, pairingMachines, shortHostName, Spawners } from './
 import { agentPrefixOf, originNamesAgent } from './agent-harness.ts';
 import type { MachineId } from './machine-key.ts';
 import { MemoryBlobs, type BlobStore, type Storage } from './storage.ts';
+import { chargeOf, Uploads, type Upload } from './uploads.ts';
 import { cleanTags, publicMove, SummarizedStorage, tagText, type AnswerSummary, type CardSummary, type ClearedCard } from './summary.ts';
 import { Usage } from './telemetry.ts';
 import { generateVapid, sendPush, b64urlDecode, type Vapid } from './webpush.ts';
-import { DEFAULT_MAX_TAG_CHARS, MAX_PULL_REQUESTS, MAX_TAG_CHARS_LIMIT, MAX_TAGS, MIN_TAG_CHARS, RESUME_MODES, STREAM_VERSION, tagLimit } from './types.ts';
+import { DEFAULT_MAX_TAG_CHARS, MAX_AGENT_CHARS, MAX_TAG_CHARS_LIMIT, MAX_TAGS, MAX_TITLE_CHARS, MIN_TAG_CHARS, RESUME_MODES, STREAM_VERSION, tagLimit } from './types.ts';
 import { GUIDANCE_BASELINE_VERSION, GUIDANCE_CHANGES, planRelease, type GuidanceChange } from './guidance-changes.ts';
 import { UNKNOWN_BUILD, type Build, type InboxKind } from './version.ts';
 import type {
-  Reassignment, AgentEvent, GuidanceQueued, GuidanceWoken, AnchoredComment, Answer, RemarkBlock, RemarkPlace, AnswerEvent, AskQuestion, Broadcast, Card, CardGuidance, CardState, CloseKind, DefaultTag, DefaultTags, DefaultTagsWrite, Delivery, Draft, ForwardedAnswer, Guidance, GuidanceEdit, NewCard, Origin, PageEvent, Pairing, Presence,
-  Attachment, NewAttachment, OutboxEntry, OutboxLiveness, SentClose, SentSummary, SentImage, Option, PersonPresence, Pin, PinChange, PresenceOrigin, PriorityLevel, PublicSubscription, PullRequest, RequireCardInput, RequireCardSettings, ResumeMode, Role, SentCard, Settings, Subscription, TagCount, Template, Token, CardKind, SpawnerRow, SpawnerSeen, StartRequest, StartView, StartWhy,
+  Reassignment, AgentEvent, GuidanceQueued, GuidanceWoken, AnchoredComment, Answer, RemarkBlock, RemarkPlace, AnswerEvent, Broadcast, Card, CardGuidance, CardState, CloseKind, DefaultTag, DefaultTags, DefaultTagsWrite, Delivery, Draft, ForwardedAnswer, Guidance, GuidanceEdit, NewCard, PageEvent, Pairing, Presence,
+  Attachment, NewAttachment, OutboxEntry, OutboxLiveness, SentClose, SentSummary, PersonPresence, Pin, PinChange, PriorityLevel, PublicSubscription, PullRequest, RequireCardInput, RequireCardSettings, ResumeMode, Role, SentCard, Settings, Subscription, TagCount, Template, Token, SpawnerRow, SpawnerSeen, StartRequest, StartView, StartWhy,
   FeedbackFinding, FeedbackVerdict, LateAnswer, OpenCards, Sealed, TriageFeedback, TriagePushback, SecretInfo, SecretRecord, CardReplace, ReturnNotice,
 } from './types.ts';
 
@@ -470,15 +474,12 @@ export { cardState };
 export const MAX_ANSWER_IMAGE_BYTES = 10 * 1024 * 1024;
 // An answer takes any file: the person attaches what they were asked about. The page shows an image as a thumbnail
 // and everything else as a named chip, and a served file that a browser cannot render comes back as a download.
-/** Each stored file counts as at least this many bytes toward the upload limit, so tiny files cannot make unlimited blob writes. */
-export const MIN_FILE_CHARGE = 64 * 1024;
 /** The largest card, as stored, without its files. */
 export const MAX_CARD_BYTES = 256 * 1024;
 /** The room a post holds while it awaits: a card's JSON is at most MAX_CARD_BYTES, and its search entry holds the
  * title and text again, so twice that covers the most a post adds. */
 const STORAGE_POST_BYTES = 2 * MAX_CARD_BYTES;
 export const MAX_SOURCE_BYTES = 64 * 1024;
-export const MAX_FROM_CHARS = 80;
 export const MAX_VERSIONS = 50;
 export const MAX_WEBHOOKS = 5;
 export const MAX_SUBSCRIPTIONS = 20;
@@ -497,7 +498,6 @@ const RESERVED_HEADER = /^(content-type|content-length|host|transfer-encoding|co
 /** The pins one inbox keeps: a tag key or value follows the inbox's `maxTagChars`, as in the card's summary, and an
  * agent id is at most 80 characters, as a card's agent is. */
 export const MAX_PINS = 20;
-export const MAX_AGENT_CHARS = 80;
 /** Why an answer cannot go with a card to another agent: a field on it acts for the session that posted the card. */
 export const ANSWER_STAYS = 'Send this answer first: it holds a field only the agent that asked can use.';
 
@@ -506,8 +506,6 @@ export type AnswerInput = { values?: Record<string, unknown>; comment?: string; 
 
 /** The longest reason a reassignment keeps, such as `fix-login retired`. */
 export const MAX_REASSIGN_WHY = 200;
-/** The longest title a card carries, and a copy of one: a copy's title holds its prefix and the card's title together. */
-export const MAX_TITLE_CHARS = 300;
 /** The longest note a forward or a hand-over carries, which the page's dialogs cap at the same length. */
 export const MAX_NOTE = 2000;
 /** Why a card the person handed over changed hands, which the card keeps in place of a retirement. */
@@ -543,8 +541,6 @@ export const ROOM_RETRY_MS = 60_000;
  * connection that stops answering heartbeats. */
 export type DeadlineKind = 'start' | 'presence' | 'pairing' | 'triage' | 'expiry' | 'purge' | 'room' | 'closes' | 'outbox' | 'sent' | 'open' | 'secret' | 'socket';
 export interface Deadline { kind: DeadlineKind; at: number }
-/** Where the purge keeps the files a delete could not remove, so your own inbox retries them on its next pass. */
-const PENDING_FILE_DELETES = 'pending-file-deletes';
 /** The most cards one purge pass deletes, so no alarm does unbounded work. */
 export const PURGE_BATCH = 100;
 /** The share of the storage limit the purge keeps free, by deleting the oldest of those cards sooner. */
@@ -592,21 +588,6 @@ export const HELD_STATE = 'held';
 export const HELD_CLEARED_REASON = 'no session read the answer';
 /** The longest outcome the owner records when they handle an outbox entry. */
 export const MAX_HANDLED_OUTCOME_CHARS = 300;
-/** What a series is: the stable name every run of one recurring job shares. */
-const SERIES_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
-
-/** Whether a name is a series. */
-export function validSeries(v: string): boolean {
-  return SERIES_PATTERN.test(v);
-}
-
-/** A series a post or a stream names, checked, or undefined when it names none. */
-export function seriesOf(v: unknown): string | undefined {
-  if (v === undefined || v === null) return undefined;
-  if (typeof v !== 'string' || !SERIES_PATTERN.test(v)) throw new InboxError(400, 'series must be 1 to 64 letters, digits, dashes or underscores');
-  return v;
-}
-
 export interface LinkedCard { title: string; preview?: string; archivedAt?: number; outcome: LinkOutcome }
 
 export function linkOutcome(card: Pick<Card, 'closed' | 'triage'>, answer: Pick<Answer, 'savedAt' | 'readAt' | 'deliveredAt'> | undefined): LinkOutcome {
@@ -690,7 +671,8 @@ export class Inbox {
   /** The summaries of the cards on show, written beside each card: a change to the tag limit writes them again. */
   private readonly summaries: SummarizedStorage;
   private readonly blobs: BlobStore;
-  private readonly uploadLimit: number | undefined;
+  /** The files of every card, answer and message, with the count toward the lifetime limit. */
+  private readonly files: Uploads;
   private readonly storageLimit: number | undefined;
   /** The bytes a post holds while it awaits, which count as stored for every other write until it commits. */
   private storageReserved = 0;
@@ -778,7 +760,7 @@ export class Inbox {
     this.store = this.live;
     this.now = now;
     this.blobs = blobs;
-    this.uploadLimit = opts.uploadLimitBytes;
+    this.files = new Uploads(this.store, this.blobs, opts.uploadLimitBytes, (id) => this.listsFile(id));
     this.storageLimit = opts.storageLimitBytes;
     this.readsPerDay = opts.attachmentReadsPerDay;
     this.checkDiagram = opts.checkDiagram;
@@ -1188,25 +1170,13 @@ export class Inbox {
    * `opts.revise` marks a patch, which edits one field and keeps the tags the card already carries. */
   postCard(caller: Caller, input: NewCard, storedFiles?: Set<string>, checked?: CheckedDiagrams, prepared?: Map<Capability, unknown>, opts: { revise?: boolean; client?: boolean } = {}): Card {
     if (!input || typeof input !== 'object') throw new InboxError(400, 'card must be an object');
-    const title = String(input.title ?? '').trim();
-    if (!title) throw new InboxError(400, 'title is required');
-    const agent = String(input.agent ?? '').trim();
-    if (!agent) throw new InboxError(400, 'agent is required');
-    if (agent.length > MAX_AGENT_CHARS) throw new InboxError(400, `agent must be at most ${MAX_AGENT_CHARS} characters`);
-    if (title.length > MAX_TITLE_CHARS) throw new InboxError(400, `title must be at most ${MAX_TITLE_CHARS} characters`);
+    const { title, agent } = cardHeading(input);
     if (agent === SYSTEM_AGENT && caller.token !== '') throw new InboxError(403, 'the system agent is reserved');
     this.makeRoom(input.id);
     const levels = this.priorities();
     const priority = input.priority ?? (levels.some((l) => l.id === 'soon') ? 'soon' : levels[0]?.id ?? 'soon');
     if (!levels.some((l) => l.id === priority)) throw new InboxError(400, `priority must be one of ${levels.map((l) => l.id).join(', ')}`);
-    if (input.rating !== undefined && !(Number.isInteger(input.rating) && input.rating >= 1 && input.rating <= 5)) throw new InboxError(400, 'rating must be 1 to 5');
-    if (input.secretMaxAge !== undefined && !(Number.isInteger(input.secretMaxAge) && input.secretMaxAge > 0)) throw new InboxError(400, 'secretMaxAge must be a whole number of milliseconds above 0');
-    if (!input.multiple && Array.isArray(input.options) && input.options.filter((o) => o?.recommended === true).length > 1) throw new InboxError(400, 'a card without multiple takes at most one recommended option');
-    checkQuestions(input.questions);
-    checkPlacements(input, input.kind ?? 'ask');
-    // The pull requests the card is about, as the caller gives them: one object or an array. Stored as given, so a reader
-    // sees which shape it has; a repost without the field leaves the card without one, as a repost of its text does.
-    const pullRequests = input.pullRequests === undefined ? undefined : checkPullRequests(input.pullRequests);
+    const pullRequests = checkFields(input);
     const id = cardId(input);
 
     const kind = input.kind ?? 'ask';
@@ -1228,14 +1198,13 @@ export class Inbox {
     // A revision names the session it revises for. The credential is the boundary, and every session on one machine
     // shares it, so this only stops a call that sent the id of another session's card.
     if (before && caller.role !== 'owner' && caller.token !== '' && agent !== before.agent) throw new InboxError(409, SESSION_REFUSAL(id, before.agent, agent));
-    // A card that carries an answer or a draft already names an option by its label. An id derived now would leave
-    // that pick pointing at no option, so the card keeps its options as they are.
-    const picked = !!this.store.get<Answer>('answers', id) || !!before?.closed?.draft;
+    const answered = !!this.store.get<Answer>('answers', id);
     this.requireMachine(input);
     // The widget record is settled here, before the hook call that reads the card goes out, so triage receives the record
     // that the person's card shows.
     const request: RequestKind = opts.revise === true ? 'patch' : 'post';
-    const { body, template, widgets, responses } = draftBody({ kind: request, body: input.body, template: input.template }, before, this.catalog);
+    const content = draftBody({ kind: request, body: input.body, template: input.template }, before, this.catalog);
+    const { body } = content;
     const secrets = body === undefined ? [] : secretInputs(String(body));
     if (body !== undefined && secrets.length) this.checkCandidates(String(body), before?.body);
     const privileged = body === undefined ? [] : this.checkPrivileged(privilegedActions(String(body)), secrets);
@@ -1246,71 +1215,8 @@ export class Inbox {
     const bodyProblems = body === undefined || !this.checkBody || this.clientChecks ? [] : this.checkBody(String(body), namedAttachments(attachments ?? []));
     if (bodyProblems.length) throw new InboxError(400, bodyProblemsMessage(bodyProblems));
     // The tags are checked here, after the body and the attachments, so a post with two faults hears of those first.
-    const { tags, tagFrom } = draftTags({ kind: request, tags: input.tags }, before, caller.token === '' || kind === 'system' ? undefined : { defaults: this.tagValues(caller.token, agent), limit: this.maxTagChars(), level: priority });
-    const card: Card = {
-      id,
-      agent,
-      token: before?.token ?? caller.token,
-      kind,
-      title,
-      text: input.text,
-      recommendation: input.recommendation,
-      body,
-      options: picked ? withKeptOptionIds(input.options, before) : withOptionIds(input.options),
-      multiple: input.multiple,
-      questions: input.questions,
-      approvals: input.approvals,
-      dialog: input.dialog === true ? true : undefined,
-      screen: input.screen,
-      secret: kind === 'secret' ? before?.secret : undefined,
-      secrets: secrets.length ? secrets : undefined,
-      privileged: privileged.length ? privileged : undefined,
-      otp: otp.length ? otp : undefined,
-      otpHolder: otp.length ? this.otpKeys?.holder : undefined,
-      html: input.html,
-      attachments,
-      template,
-      widgets,
-      responses,
-      priority,
-      // The card that answers the inbox's ask is marked as it is stored, like its priority, and a later patch keeps it.
-      asked: input.asked === true ? true : undefined,
-      status: input.status ?? before?.status,
-      expiresAt: input.expiresAt,
-      rating: input.rating,
-      // The inbox holds a typed value's record to the same 24 hours it holds any grant to. A revision that leaves it out
-      // keeps the card's, since the session that holds the key set it.
-      secretMaxAge: input.secretMaxAge === undefined ? before?.secretMaxAge : Math.min(input.secretMaxAge, GRANT_MAX_MS),
-      triage: before?.triage,
-      pushback: before?.pushback,
-      history: draftHistory(before),
-      broadcast: before?.broadcast,
-      pushed: before ? hadReached(before) || undefined : undefined,
-      origin: cleanOrigin(input.origin),
-      from: input.from === undefined || input.from === null ? undefined : String(input.from).trim().slice(0, MAX_FROM_CHARS) || undefined,
-      // A revision that names no series keeps the one the card was posted under, so the next run still finds it.
-      ...(seriesOf(input.series) ?? before?.series ? { series: seriesOf(input.series) ?? before?.series } : {}),
-      tags,
-      tagFrom,
-      pullRequests,
-      follows: input.follows ?? before?.follows,
-      followedBy: before?.followedBy,
-      deliver: input.deliver ?? 'stream',
-      version: (before?.version ?? 0) + 1,
-      createdAt: before?.createdAt ?? now,
-      updatedAt: now,
-      // A card triage sent back opens again when the agent revises it.
-      closed: before?.closed?.kind === 'returned' ? undefined : before?.closed,
-      replies: before?.replies ?? [],
-      // A revision changes what the card asks, never who holds it: the record of each change of hands stays, with the
-      // notice an agent that lost the card has not acknowledged.
-      ...(before?.reassignedFrom ? { reassignedFrom: before.reassignedFrom } : {}),
-      // A revision reopens a returned card, and the verdicts still belong to their returns: the notices go with it, so each
-      // session hears its own and can clear it, whatever the new body says. A notice a session already read stays where it
-      // is too, with its `readAt`, which is what keeps `sendReturns` from sending it again after a revision and keeps a
-      // retried acknowledgment from finding no notice at all.
-      ...(before?.returnNotices?.length ? { returnNotices: before.returnNotices } : {}),
-    };
+    const tags = draftTags({ kind: request, tags: input.tags }, before, caller.token === '' || kind === 'system' ? undefined : { defaults: this.tagValues(caller.token, agent), limit: this.maxTagChars(), level: priority });
+    const card = draftCard({ ...input, title, agent, pullRequests }, before, { id, token: caller.token, now, priority, answered, otpHolder: this.otpKeys?.holder }, { ...content, attachments, ...tags, secrets, privileged, otp });
     // Each capability checks its part of the card, and keeps it in its stored form.
     for (const c of this.capabilities) c.fields(card, { before, prepared: prepared?.get(c) });
     // The inbox's own system cards quote an agent's words, such as proposed guidance, and the page shows a diagram there as its source.
@@ -1321,6 +1227,9 @@ export class Inbox {
     // A card no triage hook screens reaches the person at once. An agent's ask or secret card waits for the hook.
     const screened = (kind === 'ask' || kind === 'secret') && caller.token !== '';
     const shown = screened ? { card, first: false } : this.reached(card);
+    // The files this post drops are listed right before the card stops listing them, so a stop between the two loses none.
+    const kept = new Set(fileIds(attachments));
+    this.files.discardLater(fileIds(before?.attachments).filter((f) => !kept.has(f)));
     this.store.put('cards', id, shown.card);
     this.store.index(id, searchText(card));
     if (card.version === 1 && caller.token !== '') {
@@ -2222,47 +2131,28 @@ export class Inbox {
     const given = await this.typesFromAddresses(files, before);
     if (!given.some((f) => /^data:/.test(String(f?.src ?? '')))) {
       const { card, dropped } = this.replaceAttachments(caller, { ...input, id, attachments: given }, undefined, checked, prepared);
-      await this.deleteFiles(dropped);
+      await this.files.discard(dropped);
       return card;
     }
     const statedOnData = given.findIndex((f) => f.type !== undefined && /^data:/.test(String(f?.src ?? '')));
     if (statedOnData >= 0) throw new InboxError(400, `attachment ${index(statedOnData)}: a data: URL states its own type: leave type out`);
     const decoded = given.map((f, i) => (/^data:/.test(String(f?.src ?? '')) ? decodeDataUrl(i, f) : undefined));
-    // Count the bytes before the first await, so two posts at once cannot both fit under the limit.
-    const bytes = decoded.reduce((n, d) => n + (d ? Math.max(d.bytes.length, MIN_FILE_CHARGE) : 0), 0);
-    const { used, limit } = this.uploads();
-    if (limit !== undefined && used + bytes > limit) {
-      throw new InboxError(413, `these files are ${bytes} bytes, and this inbox has stored ${used} of its lifetime limit of ${limit} bytes`);
-    }
-    this.store.put('meta', 'uploaded-bytes', used + bytes);
-    const stored: Attachment[] = [];
-    const refund = (): Promise<void> => this.refundUploads(stored, bytes);
-    // Wait for every put, so a put that fails leaves none of the others behind. Each key is listed before its put starts.
-    const settled = await Promise.allSettled(given.map(async (f, i): Promise<NewAttachment> => {
+    const { refs, undo } = await this.files.save(given.flatMap((f, i) => {
       const d = decoded[i];
-      if (!d) return f;
-      const key = `${id}.${i}.${randomId(6)}`;
+      if (!d) return [];
       const name = cleanName(f.name) || `attachment-${i + 1}`;
-      const type = attachmentType({ name, type: d.type });
-      const ref: Attachment = { id: key, name, type, size: d.bytes.length, alt: f.alt ? String(f.alt).slice(0, 300) : undefined };
-      stored.push(ref);
-      await this.blobs.put(key, d.bytes, type);
-      return { src: '', ref };
-    }));
-    const failed = settled.find((r) => r.status === 'rejected');
-    if (failed) {
-      await refund();
-      throw failed.reason;
-    }
-    const resolved = settled.map((r) => (r as PromiseFulfilledResult<NewAttachment>).value);
+      return [{ key: `${id}.${i}`, bytes: d.bytes, name, type: attachmentType({ name, type: d.type }), alt: f.alt ? String(f.alt).slice(0, 300) : undefined }];
+    }), 'files');
+    const left = refs.values();
+    const resolved = given.map((f, i): NewAttachment => (decoded[i] ? { src: '', ref: left.next().value! } : f));
     let done: { card: Card; dropped: string[] };
     try {
-      done = this.replaceAttachments(caller, { ...input, id, attachments: resolved }, new Set(stored.map((f) => f.id ?? '')), checked, prepared);
+      done = this.replaceAttachments(caller, { ...input, id, attachments: resolved }, new Set(refs.map((f) => f.id ?? '')), checked, prepared);
     } catch (e) {
-      await refund();
+      await undo();
       throw e;
     }
-    await this.deleteFiles(done.dropped);
+    await this.files.discard(done.dropped);
     return done.card;
   }
 
@@ -2274,10 +2164,6 @@ export class Inbox {
     const card = this.postCard(caller, input, uploaded, checked, prepared, { client: true });
     const kept = new Set(card.attachments?.map((f) => f.id));
     return { card, dropped: (prior?.attachments ?? []).flatMap((f) => (f.id && !kept.has(f.id) ? [f.id] : [])) };
-  }
-
-  private async deleteFiles(ids: string[]): Promise<void> {
-    await Promise.all(ids.map((id) => this.blobs.delete(id)));
   }
 
   /** Whether the inbox keeps more than its storage limit, counting the room each post holds until it commits. A full
@@ -2295,7 +2181,7 @@ export class Inbox {
 
   /** The bytes of files this inbox has stored since it was created, and its lifetime limit, if it has one. */
   uploads(): { used: number; limit: number | undefined } {
-    return { used: this.store.get<number>('meta', 'uploaded-bytes') ?? 0, limit: this.uploadLimit };
+    return this.files.total();
   }
 
   /** The bytes of a file, for the owner, an extension, or the client that posted its card. */
@@ -2411,7 +2297,7 @@ export class Inbox {
       }
       text = text.replace(old, () => String(e.new ?? ''));
     }
-    const { token: _t, version: _v, createdAt: _c, updatedAt: _u, closed: _cl, replies: _r, history: _h, triage: _tr, followedBy: _fb, broadcast: _b, template: _tp, attachments: _a, widgets: _w, responses: _rs, ...rest } = card;
+    const rest = patchRequest(card);
     // Absent leaves the card's pullRequests, which rest carries; null or an empty array clears it; anything else replaces it.
     const nextPullRequests = hasField
       ? (pullRequests === null || (Array.isArray(pullRequests) && !pullRequests.length) ? undefined : checkPullRequests(pullRequests))
@@ -3828,8 +3714,13 @@ export class Inbox {
     for (const p of answer.previous) delete (p as Partial<Answer>).previous;
     // The card moves before the answer is stored, in the same turn, so the answer is only ever the new holder's.
     const move = handOver && personMove(handOver.to, handOver.note);
-    if (move) card = this.writeMove(card, move);
-    this.store.put('answers', id, answer);
+    try {
+      if (move) card = this.writeMove(card, move);
+      this.store.put('answers', id, answer);
+    } catch (e) {
+      await refund();
+      throw e;
+    }
     for (const t of minted) this.store.put('otptickets', t.id, t);
     this.store.index(id, `${searchText(card)}\n${answerWords(answer)}`);
     this.usage.record('answers');
@@ -4625,12 +4516,6 @@ export class Inbox {
     return ids;
   }
 
-  /** Delete files a caller wrote and give their bytes back to the lifetime upload limit, for a write that cannot stand. */
-  private async refundUploads(stored: { id?: string }[], bytes: number): Promise<void> {
-    await Promise.all(stored.map((f) => this.blobs.delete(f.id ?? '')));
-    this.store.put('meta', 'uploaded-bytes', Math.max(0, this.uploads().used - bytes));
-  }
-
   /** Store the images pasted into an answer, and return their references. Each must be a base64 image of a type the page
    * shows, within the attachment limit. The files count against the upload limit like a card's files. */
   private async storeAnswerImages(card: Card, input: (NewAttachment & { field?: string })[] | undefined): Promise<{ images: Attachment[]; refund: () => Promise<void> }> {
@@ -4651,27 +4536,15 @@ export class Inbox {
       if (!f || typeof f !== 'object' || !/^data:/.test(String(f.src ?? ''))) throw new InboxError(400, `image ${i + 1}: src must be a base64 data: URL`);
       return decodeDataUrl(i, f);
     });
-    const bytes = decoded.reduce((n, d) => n + Math.max(d.bytes.length, MIN_FILE_CHARGE), 0);
-    const { used, limit } = this.uploads();
+    const files = decoded.map((d, i): Upload => {
+      const { name, field } = input[i]!;
+      return { key: `${id}.${prefix}${i}`, bytes: d.bytes, name: cleanName(name) || `pasted-${i + 1}.${d.type.slice(6).replace('jpeg', 'jpg')}`, type: d.type, ...(field ? { field: String(field).slice(0, 80) } : {}) };
+    });
+    const bytes = chargeOf(files);
     if (bytes > MAX_ANSWER_IMAGE_BYTES) throw new InboxError(413, `these images are ${bytes} bytes, and ${what} takes at most ${MAX_ANSWER_IMAGE_BYTES}`);
-    if (limit !== undefined && used + bytes > limit) throw new InboxError(413, `these images are ${bytes} bytes, and this inbox has stored ${used} of its lifetime limit of ${limit} bytes`);
-    if (bytes) this.store.put('meta', 'uploaded-bytes', used + bytes);
-    const stored: Attachment[] = [];
-    // A caller that cannot keep the references deletes the files and gives the bytes back, as a card post does.
-    const refund = (): Promise<void> => this.refundUploads(stored, bytes);
-    const settled = await Promise.allSettled(input.map(async (f, i): Promise<void> => {
-      const d = decoded[i]!;
-      const key = `${id}.${prefix}${i}.${randomId(6)}`;
-      const ref: Attachment = { id: key, name: cleanName(f.name) || `pasted-${i + 1}.${d.type.slice(6).replace('jpeg', 'jpg')}`, type: d.type, size: d.bytes.length, ...(f.field ? { field: String(f.field).slice(0, 80) } : {}) };
-      stored.push(ref);
-      await this.blobs.put(key, d.bytes, d.type);
-    }));
-    const failed = settled.find((r) => r.status === 'rejected');
-    if (failed) {
-      await refund();
-      throw (failed as PromiseRejectedResult).reason;
-    }
-    return { images: stored, refund };
+    // A caller that cannot keep the references takes the images back, as a card post does.
+    const { refs, undo } = await this.files.save(files, 'images');
+    return { images: refs, refund: undo };
   }
 
   /** The model has the answer in its context. */
@@ -5610,12 +5483,11 @@ export class Inbox {
       if (now - m.at > MESSAGE_MEMORY_MS) this.store.delete('messages', m.key);
     }
     // A card the person sent to an agent that never came back only makes the storage bigger after a while.
-    for (const sent of this.store.list<SentCard>('sent')) {
-      if (now - sent.sentAt >= SENT_KEEP_MS) {
-        this.store.delete('sent', sent.id);
-        for (const image of sent.images ?? []) void this.blobs.delete(image.id ?? '');
-      }
-    }
+    // The purge that follows deletes its images, because nothing waits for a sweep and a delete may fail. They are listed
+    // before the records go, so a crash between the two loses none.
+    const old = this.store.list<SentCard>('sent').filter((sent) => now - sent.sentAt >= SENT_KEEP_MS);
+    this.files.discardLater(old.flatMap((sent) => fileIds(sent.images)));
+    for (const sent of old) this.store.delete('sent', sent.id);
     this.expireDue();
     for (const p of this.store.list<Pairing>('pairings')) {
       if (now - p.createdAt >= PAIRING_KEEP_MS) {
@@ -5746,13 +5618,14 @@ export class Inbox {
   async reset(caller: Caller): Promise<{ removed: number }> {
     if (caller.role !== 'owner') throw new InboxError(403, 'only the owner resets the inbox');
     const cards = this.store.list<Card>('cards');
-    for (const sent of this.store.list<SentCard>('sent')) {
-      this.store.delete('sent', sent.id);
-      // A sent card's images live in the blob store beside it, so a reset takes those bytes too.
-      await Promise.all((sent.images ?? []).map((f) => this.blobs.delete(f.id ?? '')));
-    }
-    for (const card of cards) await Promise.all(this.drop(card).map((f) => this.blobs.delete(f)));
+    const sent = this.store.list<SentCard>('sent');
+    // Every file is listed and every record goes before the first await. A card posted while the files are deleted is a
+    // new one, which keeps its files.
+    this.files.discardLater([...cards.flatMap((c) => this.filesOf(c)), ...sent.flatMap((m) => fileIds(m.images))]);
+    for (const { id } of sent) this.store.delete('sent', id);
+    for (const { id } of cards) this.drop(id);
     this.emit({ type: 'change', card: '' });
+    await this.files.purge();
     return { removed: cards.length };
   }
 
@@ -5762,35 +5635,55 @@ export class Inbox {
     const now = this.now();
     // Set before any work, so a pass that throws leaves a retry, and room is never due now at every call.
     if (this.needsRoom()) this.store.put('meta', PURGE_CONTINUE, { at: now + ROOM_RETRY_MS });
-    const files: string[] = [];
     const queue = this.purgeQueue();
-    let removed = 0;
+    // The files of the cards past their 30 days are listed in one write before the first record goes, so a stop at any
+    // step loses none of them.
+    const due = new Map<string, Card>();
     for (const { id, since } of queue) {
-      if (removed >= PURGE_BATCH || (now - since < PURGE_AFTER_MS && !this.needsRoom())) break;
+      if (due.size >= PURGE_BATCH || now - since < PURGE_AFTER_MS) break;
       const card = this.store.get<Card>('cards', id);
-      if (!card) {
-        // A row whose card is gone would stay due forever, so it goes too.
-        this.store.delete('cleared', id);
-        this.store.delete('summaries', id);
-        continue;
+      if (card) due.set(id, card);
+    }
+    const before = this.limitedBytes();
+    this.files.discardLater([...due.values()].flatMap((card) => this.filesOf(card)));
+    // The list goes soon, so it never makes a card go.
+    const list = this.limitedBytes() - before;
+    // How many cards must go to make room shows only as they go, so their files are listed after them. Only the hosted
+    // inbox has a storage limit, and its platform saves writes with no `await` between them together or not at all:
+    // https://developers.cloudflare.com/durable-objects/best-practices/rules-of-durable-objects/ ("Write coalescing").
+    const forRoom: string[] = [];
+    let removed = 0;
+    let full: boolean;
+    try {
+      for (const { id, since } of queue) {
+        const old = now - since >= PURGE_AFTER_MS;
+        if (removed >= PURGE_BATCH || (!old && !this.needsRoom(list))) break;
+        const card = due.get(id) ?? this.store.get<Card>('cards', id);
+        due.delete(id);
+        if (!card) {
+          // A row whose card is gone would stay due forever, so it goes too.
+          this.store.delete('cleared', id);
+          this.store.delete('summaries', id);
+          continue;
+        }
+        if (!old) forRoom.push(...this.filesOf(card));
+        this.drop(id);
+        removed++;
       }
-      files.push(...this.drop(card));
-      removed++;
+      full = this.needsRoom(list);
+    } finally {
+      // When the storage refuses only the list, the purge below still deletes these files. When it also refuses another
+      // write of this pass before that, the pass stops, and no list has them.
+      try { this.files.discardLater(forRoom); } catch { /* The purge below is given them. */ }
     }
     // A pass that filled its batch leaves more to delete, due at once. One that left the storage full keeps the retry it
     // set as it started, and one that finished deletes the moment.
     const earlier = this.store.get<{ at: number }>('meta', PURGE_CONTINUE);
     if (removed >= PURGE_BATCH) this.store.put('meta', PURGE_CONTINUE, { at: now });
-    else if (earlier && !this.needsRoom()) this.store.delete('meta', PURGE_CONTINUE);
+    else if (earlier && !full) this.store.delete('meta', PURGE_CONTINUE);
     // Every record goes before the first await, so no request sees half a batch.
     if (removed) this.emit({ type: 'change', card: '' });
-    // The records are gone already, so a failed delete must not stop the alarm that called this. R2 deletes the file
-    // 30 days after its upload anyway, and your own inbox retries the delete on its next pass.
-    const retry = this.store.get<string[]>('meta', PENDING_FILE_DELETES) ?? [];
-    const settled = await Promise.allSettled([...retry, ...files].map((f) => this.blobs.delete(f)));
-    const failed = [...retry, ...files].filter((_, i) => settled[i]?.status === 'rejected').slice(0, PURGE_BATCH * 10);
-    if (failed.length) this.store.put('meta', PENDING_FILE_DELETES, failed);
-    else if (retry.length) this.store.delete('meta', PENDING_FILE_DELETES);
+    await this.files.purge(forRoom);
     return { removed };
   }
 
@@ -5807,20 +5700,40 @@ export class Inbox {
   }
 
   /** Whether the storage holds more than its limit less the headroom the purge keeps free. */
-  private needsRoom(): boolean {
-    return this.storageLimit !== undefined && (this.store.bytes?.() ?? 0) > this.storageLimit * (1 - STORAGE_HEADROOM);
+  private needsRoom(spare = 0): boolean {
+    return this.storageLimit !== undefined && this.limitedBytes() - spare > this.storageLimit * (1 - STORAGE_HEADROOM);
   }
 
-  /** Delete a card's records and search entry, and return the ids of its files and answer images, for the caller to
-   * delete. The records go first: an answer that lands while the files are deleted then finds no card, and `answer`
-   * refunds the images it had already stored instead of leaving them where this list cannot name them. */
-  private drop(card: Card): string[] {
+  /** The bytes an inbox with a storage limit stores. Without a limit nothing reads them, so they are not counted. */
+  private limitedBytes(): number {
+    return this.storageLimit === undefined ? 0 : (this.store.bytes?.() ?? 0);
+  }
+
+  /** Delete a card's records and search entry. The records go before its files: an answer that lands while the files are
+   * deleted then finds no card, and `answer` refunds the images it had already stored instead of leaving them where no
+   * list can name them. */
+  private drop(id: string): void {
+    this.store.delete('answers', id);
+    this.store.delete('cards', id);
+    this.store.index(id, '');
+  }
+
+  /** The files a card lists: its attachments, and the images of its answer and of the versions before it. */
+  private filesOf(card: Card): string[] {
     const answer = this.store.get<Answer>('answers', card.id);
-    const images = [answer, ...(answer?.previous ?? [])].flatMap((a) => a?.images ?? []);
-    this.store.delete('answers', card.id);
-    this.store.delete('cards', card.id);
-    this.store.index(card.id, '');
-    return [...(card.attachments ?? []), ...images].flatMap((f) => (f.id ? [f.id] : []));
+    return [card.attachments, answer?.images, ...(answer?.previous ?? []).map((a) => a.images)].flatMap(fileIds);
+  }
+
+  /** Whether a record still lists a file. The file's key is the id of its record, its place there and a random end, and
+   * only the id may contain a dot. The place starts with `s` for the image of a sent card.
+   *
+   * A locked inbox can't read a sent card, so the answer for its image is no. Only a sweep or a reset lists that image,
+   * to delete the record that goes with it. */
+  private listsFile(file: string): boolean {
+    const [, id = '', place = ''] = /^(.+)\.([^.]+)\.[^.]+$/.exec(file) ?? [];
+    if (place.startsWith('s')) return fileIds(this.store.get<SentCard>('sent', id)?.images).includes(file);
+    const card = this.store.get<Card>('cards', id);
+    return card !== undefined && this.filesOf(card).includes(file);
   }
 
   /** GET /v1/state: a summary of each card the page shows, with the states, presence and levels. It reads only the
@@ -6084,6 +5997,11 @@ export class Inbox {
 const MAX_LOOKUP = 20;
 const index = (i: number): number => i + 1;
 
+/** The keys of the files in a list, which may also name one by its address. */
+function fileIds(files: { id?: string | undefined }[] | undefined): string[] {
+  return (files ?? []).flatMap((f) => (f.id ? [f.id] : []));
+}
+
 /** The id a post gives its card, or a new one. */
 function cardId(input: NewCard): string {
   const id = input.id ? String(input.id) : randomId(8);
@@ -6145,81 +6063,6 @@ function removePriorityTags(store: Storage): void {
     if (pins.length !== (settings.pins ?? []).length || groupBy !== settings.groupBy) store.put('meta', 'settings', { ...settings, pins, groupBy });
   }
   store.put('meta', 'priority-tag-removed', true);
-}
-
-/**
- * Each option with an id, as a stored card always carries one. `card_post` documents an option as `{label, description,
- * recommended}` and an agent may also post a plain label, so the inbox derives an id from the label when the post has
- * none: the label in lowercase, each run of other characters as one dash, and a number when two options share a label.
- * An id the agent gave stays as it is, and a derived id steps around every id the card already carries, so the ids
- * are unique. A card that carries an answer or a draft gets none: its pick names a label.
- */
-/**
- * The same options for a card that carries an answer or a draft, which keeps the identity its pick names. No id is
- * derived here, and an option whose label a stored option had keeps that option's id, so a re-post that resends the
- * labels keeps the pick resolving.
- */
-function withKeptOptionIds(options: Option[] | undefined, before: Card | undefined): Option[] | undefined {
-  if (!Array.isArray(options) || !before?.options) return options;
-  const byLabel = new Map(before.options.filter((o) => o && typeof o.id === 'string' && o.id).map((o) => [o.label, o.id!]));
-  return options.map((o) => {
-    if (!o || typeof o !== 'object' || (typeof o.id === 'string' && o.id)) return o;
-    const id = byLabel.get(o.label);
-    return id ? { ...o, id } : o;
-  });
-}
-
-function withOptionIds(options: Option[] | undefined): Option[] | undefined {
-  if (!Array.isArray(options)) return options;
-  const taken = new Set<string>();
-  for (const o of options) if (o && typeof o === 'object' && typeof o.id === 'string' && o.id) taken.add(o.id);
-  return options.map((o, i) => {
-    if (!o || typeof o !== 'object' || (typeof o.id === 'string' && o.id)) return o;
-    const label = typeof o.label === 'string' ? o.label : '';
-    const base = (label.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).join('-').slice(0, 60) || `option-${index(i)}`;
-    let id = base;
-    for (let n = 2; taken.has(id); n++) id = `${base}-${n}`;
-    taken.add(id);
-    return { ...o, id };
-  });
-}
-
-/** The page draws each question from these fields, and the answer picks an option by its label, so two options with one label could not be told apart. */
-function checkQuestions(questions: unknown): void {
-  if (questions === undefined) return;
-  if (!Array.isArray(questions)) throw new InboxError(400, 'questions must be a list of {question, text, options, multiSelect}');
-  questions.forEach((q: Partial<AskQuestion> | null, i) => {
-    const at = `question ${index(i)}`;
-    if (!q || typeof q !== 'object' || typeof q.question !== 'string' || !q.question.trim()) throw new InboxError(400, `${at}: question must be a non-empty string`);
-    if (q.text !== undefined && typeof q.text !== 'string') throw new InboxError(400, `${at}: text must be a string`);
-    if (q.options === undefined) return;
-    if (!Array.isArray(q.options)) throw new InboxError(400, `${at}: options must be a list of {label, description, recommended}`);
-    const labels = new Set<string>();
-    for (const o of q.options) {
-      if (!o || typeof o !== 'object' || typeof o.label !== 'string') throw new InboxError(400, `${at}: each option needs a label`);
-      if (labels.has(o.label)) throw new InboxError(400, `${at}: two options have the label ${o.label}`);
-      labels.add(o.label);
-    }
-    if (!q.multiSelect && q.options.filter((o) => o.recommended === true).length > 1) throw new InboxError(400, `${at}: a question without multiSelect takes at most one recommended option`);
-  });
-}
-
-/** The page draws the title, the text, the recommendation and a question's words as prose, and fills a widget only
- * where it draws OpenUI Lang, which is the body. So a card that places a widget in one of them is refused here, since
- * the line would show as text and the person would see no field for it, as a secret asked for this way gets. The rule
- * covers what an agent posts, as the diagram check does: the inbox's own system cards quote an agent's words, such as a
- * guidance proposal that keeps the proposed text in the card, and the person decides on that quote. */
-function checkPlacements(input: NewCard, kind: CardKind): void {
-  if (kind === 'system') return;
-  const fields: [string, unknown][] = [['title', input.title], ['text', input.text], ['recommendation', input.recommendation]];
-  for (const [i, q] of (Array.isArray(input.questions) ? input.questions : []).entries()) {
-    if (!q || typeof q !== 'object') continue;
-    fields.push([`question ${index(i)}`, q.question], [`question ${index(i)}'s text`, q.text]);
-  }
-  for (const [field, value] of fields) {
-    const placements = placementsIn(value);
-    if (placements.length) throw new InboxError(400, placementMessage(field, placements));
-  }
 }
 
 /** A cursor is where the next page starts in the matched list, encoded so a caller treats it as opaque. */
@@ -6507,66 +6350,6 @@ function quote(text: string): string {
   return text ? text.split('\n').map((l) => `> ${l}`).join('\n') : '_(nothing)_';
 }
 
-const ORIGIN_FIELDS = ['harness', 'session', 'name', 'handle', 'host', 'machine', 'cwd', 'herdrPane', 'herdrWorkspace', 'herdrTab'] as const;
-
-/** The origin fields a presence row keeps: what labels a session on a card, what opens its pane, and the workspace the
- * Agents section groups it by. The tab label stays a card's, since the list groups by the workspace alone. */
-const PRESENCE_ORIGIN_FIELDS = ['harness', 'session', 'name', 'handle', 'host', 'machine', 'herdrPane', 'herdrWorkspace'] as const;
-
-/** One pull request an agent names on a card: the owner, the repo and the number, and nothing else. The identifier is
- * all the inbox keeps, because GitHub holds the title, the address and the state, and they go stale here. */
-function checkPullRequest(raw: unknown, at: string): PullRequest {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new InboxError(400, `${at} must be an object with owner, repo and number`);
-  const extra = Object.keys(raw as object).filter((k) => k !== 'owner' && k !== 'repo' && k !== 'number');
-  if (extra.length) throw new InboxError(400, `${at} takes only owner, repo and number, and names ${extra.join(', ')}`);
-  const fields = raw as Record<string, unknown>;
-  for (const key of ['owner', 'repo'] as const) {
-    const v = fields[key];
-    if (typeof v !== 'string' || !/^[\w.-]{1,100}$/.test(v)) throw new InboxError(400, `${at}.${key} must be 1 to 100 letters, digits, dots, dashes or underscores`);
-  }
-  const number = fields['number'];
-  if (!Number.isInteger(number) || (number as number) < 1) throw new InboxError(400, `${at}.number must be a positive whole number`);
-  return { owner: fields['owner'] as string, repo: fields['repo'] as string, number: number as number };
-}
-
-/** The pullRequests field as a card post gives it: one object, or an array of 1 to 20. The shape is stored as given, so
- * a reader sees whether the card names one pull request or several. An empty array or object names nothing, and is a 400. */
-function checkPullRequests(raw: unknown): PullRequest | PullRequest[] {
-  if (Array.isArray(raw)) {
-    if (!raw.length) throw new InboxError(400, `pullRequests must name 1 to ${MAX_PULL_REQUESTS} pull requests, and the array is empty`);
-    if (raw.length > MAX_PULL_REQUESTS) throw new InboxError(400, `pullRequests takes at most ${MAX_PULL_REQUESTS} pull requests, and this list has ${raw.length}`);
-    return raw.map((r, i) => checkPullRequest(r, `pullRequests[${i}]`));
-  }
-  return checkPullRequest(raw, 'pullRequests');
-}
-
-/** The origin fields the page knows, each a string of at most 200 characters. */
-function cleanOrigin(origin: unknown): Origin | undefined {
-  if (!origin || typeof origin !== 'object') return undefined;
-  const out: Origin = {};
-  for (const k of ORIGIN_FIELDS) {
-    const v = (origin as Record<string, unknown>)[k];
-    if (v !== undefined && v !== null && v !== '') out[k] = String(v).slice(0, 200);
-  }
-  // The protocol names a machine by its short name; a client that reports the
-  // full `.local` name must still match a spawner that paired for the short
-  // one, so the origin keeps the short form.
-  if (out.host) out.host = shortHostName(out.host);
-  return Object.keys(out).length ? out : undefined;
-}
-
-/** The origin a connection reports, as its presence row keeps it: the fields that label the session and open its pane. */
-export function connectionOrigin(origin: unknown): PresenceOrigin | undefined {
-  if (!origin || typeof origin !== 'object') return undefined;
-  const out: PresenceOrigin = {};
-  for (const k of PRESENCE_ORIGIN_FIELDS) {
-    const v = (origin as Record<string, unknown>)[k];
-    if (v !== undefined && v !== null && v !== '') out[k] = String(v).slice(0, 200);
-  }
-  if (out.host) out.host = shortHostName(out.host);
-  return Object.keys(out).length ? out : undefined;
-}
-
 function decodeDataUrl(i: number, f: NewAttachment): { type: string; bytes: Uint8Array<ArrayBuffer> } {
   const m = /^data:([\w.+-]+\/[\w.+-]+)(?:;[\w=.+-]+)*;base64,([A-Za-z0-9+/=\s]+)$/.exec(String(f.src));
   if (!m) throw new InboxError(400, `attachment ${i + 1}: src must be an https URL or a base64 data: URL`);
@@ -6705,14 +6488,6 @@ export function publicCard(card: Card): Card {
 export function publicPresence(p: Presence): Presence {
   const { token: _token, ...rest } = p;
   return rest;
-}
-
-/** Whether the person already had this card, so a revision of it never pushes. A card stored before pushes existed has no
- * mark, and the person had it, unless triage still screens it, holds it or sent it back. */
-function hadReached(card: Card): boolean {
-  if (card.pushed) return true;
-  const t = card.triage?.state;
-  return t !== 'pending' && t !== 'held' && t !== 'returned' && card.closed?.kind !== 'returned';
 }
 
 /** The stored lines that share the most words with a text that matched nothing, so an error can name what is there. */

@@ -3,7 +3,7 @@
 // current while its rev matches the summary's. A copy that is out of date stays on screen until the new one arrives.
 // The page and the terminal client share this file, so both fetch the same way.
 
-import { ownCardId } from './answers.js';
+import { ownCardId, readableCard } from './answers.js';
 import { linkHrefs } from './markdown.js';
 import { CLOSED_LABEL } from './queue.js';
 
@@ -29,7 +29,7 @@ export function cardDetails(load, changed) {
         if ((copy && copy.rev === s.rev) || loading.get(s.id) === s.rev) continue;
         loading.set(s.id, s.rev);
         Promise.resolve().then(() => load(s.id)).then(
-          (detail) => { copies.set(s.id, { rev: detail.rev ?? s.rev, detail }); },
+          (detail) => { copies.set(s.id, { rev: detail.rev ?? s.rev, detail: detail.card ? { ...detail, card: readableCard(detail.card) } : detail }); },
           // A card that is gone keeps no copy, and the next summary of it fetches again.
           () => { if (!copies.has(s.id)) copies.set(s.id, { rev: s.rev, detail: undefined }); },
         ).finally(() => { if (loading.get(s.id) === s.rev) loading.delete(s.id); changed(); });

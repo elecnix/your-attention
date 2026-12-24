@@ -3,7 +3,9 @@
 // object rebuilds each connection from the socket's attachment when it wakes.
 import { COOKIE, createHandler, originParam } from '../core/http.ts';
 import { workerBuild } from './build.ts';
-import { Inbox, connectionOrigin, tokenError, validSeries } from '../core/inbox.ts';
+import { Inbox, tokenError } from '../core/inbox.ts';
+import { connectionOrigin } from '../core/origin.ts';
+import { validSeries } from '../core/series.ts';
 import { pinKeyError, type PinKey } from '../core/pin.ts';
 import { agentSocket, frameBudget, pageSocket, type AgentSocket } from '../core/socket.ts';
 import { spawnerSocket, type SpawnerSocket } from '../core/spawners.ts';

@@ -577,6 +577,31 @@ describe('a sealed hosted inbox', () => {
     assert.deepEqual(pages().flatMap((p) => p.held).filter((id) => id === 'old' || id === 'due'), []);
   });
 
+  it('while locked, keeps the file a card still lists, and deletes the others on the list once their delete works', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: 1_000_000_000 });
+    const { rt, obj: first, owner } = await sealed();
+    const src = `data:text/markdown;base64,${Buffer.from('# notes').toString('base64')}`;
+    const post = async (id: string) => {
+      const res = await call(first, 'POST', '/v1/cards', owner, { id, agent: 's1', title: id, attachments: [{ src, name: 'notes.md' }] });
+      return ((await res.json()) as { attachments: { id: string }[] }).attachments[0]!.id;
+    };
+    const old = await post('old');
+    t.mock.timers.setTime(1_000_000_000 + PURGE_AFTER_MS);
+    const kept = await post('kept.0');
+    const list = () => (rt.db.prepare("SELECT value FROM docs WHERE collection = 'meta' AND id = 'pending-file-deletes'").all() as { value: string }[]).flatMap((r) => JSON.parse(r.value) as string[]);
+    const stored = () => [...rt.blobs.keys()].map((k) => (k.endsWith(kept) ? 'kept' : k.endsWith(old) ? 'old' : k)).sort();
+    // The list names the file of a card that stayed, as after a purge that stopped before it deleted the card.
+    rt.db.prepare("INSERT INTO docs (collection, id, value) VALUES ('meta', 'pending-file-deletes', ?)").run(JSON.stringify([kept]));
+    const remove = rt.blobs.delete.bind(rt.blobs);
+    rt.blobs.delete = () => { throw new Error('R2 is down'); };
+    const obj = rt.make();
+    await obj.alarm();
+    assert.deepEqual([stored(), list(), (await info(obj)).locked], [['kept', 'old'], [old], true]);
+    rt.blobs.delete = remove;
+    await obj.alarm();
+    assert.deepEqual([stored(), list()], [['kept'], []]);
+  });
+
   it('closes a card that expired while locked at its own expiry, before any route reads it', async (t) => {
     t.mock.timers.enable({ apis: ['Date'], now: 1_000_000_000 });
     const { rt, obj: first, owner, key } = await sealed();

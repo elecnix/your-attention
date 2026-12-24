@@ -5,7 +5,8 @@
 // Authorization header, then {type: "ack", card}, {type: "ping"}, and {type: "origin", origin} when the session
 // it runs for changed, such as a rename.
 // Inbox to client: the same events as the stream, and {type: "pong"}.
-import { connectionOrigin, type Caller, type Inbox } from './inbox.ts';
+import type { Caller, Inbox } from './inbox.ts';
+import { connectionOrigin } from './origin.ts';
 
 /** The frames a socket may send in a minute. A socket past it closes, since each frame wakes the inbox. */
 export const FRAMES_PER_MINUTE = 120;
