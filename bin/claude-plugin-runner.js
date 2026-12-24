@@ -20,30 +20,34 @@ if (args[0] === 'claude-hook' && (args[1] === 'secret-pre' || args[1] === 'secre
   if (![...new Set([secretsDir(), legacySecretsDir()])].some(holdsSocket)) process.exit(0);
 }
 
+// Its own process group, so a signal reaches every process the command starts. The pinned-package path runs `npx`,
+// which starts the CLI as its own child; signalling only npx would leave that child holding the hook's stdout.
+const detached = process.platform !== 'win32';
+let child;
+let stopped = false;
+
+// Claude Code signals a hook that runs past its timeout. The handlers are in place before the first command starts,
+// because a signal that lands between a start and its handler ends this process alone and leaves the command running.
+// Node calls a handler only after `spawn` has returned, so `child` is then the command to stop.
+for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
+  process.on(signal, () => {
+    stopped = true;
+    try {
+      if (detached && child?.pid !== undefined) process.kill(-child.pid, signal);
+      else child?.kill(signal);
+    } catch { /* already gone */ }
+  });
+}
+
 /**
- * Run one command and become its exit status, forwarding the signals Claude Code sends when a hook runs past its
- * timeout. `spawnSync` would leave the child alive after this process dies, still holding the hook's stdout, so the
- * harness would keep waiting for output that an orphan holds open: a hook that times out must take its child with it.
+ * Run one command and become its exit status, forwarding the signals above. `spawnSync` would leave the child alive
+ * after this process dies, still holding the hook's stdout, so the harness would keep waiting for output that an orphan
+ * holds open: a hook that times out must take its child with it.
  */
 const run = (command, args, options = {}) => new Promise((resolve, reject) => {
-  // Its own process group, so a signal reaches every process the command starts. The pinned-package path runs `npx`,
-  // which starts the CLI as its own child; signalling only npx would leave that child holding the hook's stdout.
-  const detached = process.platform !== 'win32';
-  const child = spawn(command, args, { stdio: 'inherit', detached, ...options });
-  const forward = (signal) => () => {
-    try {
-      if (detached && child.pid !== undefined) process.kill(-child.pid, signal);
-      else child.kill(signal);
-    } catch { /* already gone */ }
-  };
-  const onTerm = forward('SIGTERM');
-  const onInt = forward('SIGINT');
-  const onHup = forward('SIGHUP');
-  process.on('SIGTERM', onTerm);
-  process.on('SIGINT', onInt);
-  process.on('SIGHUP', onHup);
-  child.on('error', (e) => { process.off('SIGTERM', onTerm); process.off('SIGINT', onInt); process.off('SIGHUP', onHup); reject(e); });
-  child.on('exit', (code) => { process.off('SIGTERM', onTerm); process.off('SIGINT', onInt); process.off('SIGHUP', onHup); resolve(code ?? 1); });
+  child = spawn(command, args, { stdio: 'inherit', detached, ...options });
+  child.on('error', reject);
+  child.on('exit', (code) => resolve(code ?? 1));
 });
 
 let status;
@@ -57,6 +61,10 @@ try {
 }
 
 if (status === undefined) {
+  // One turn of the event loop lets a signal that is waiting reach its handler. It found no command to stop, and it still
+  // ends the hook, so npx does not start after it.
+  await new Promise((resolve) => { setImmediate(resolve); });
+  if (stopped) process.exit(1);
   const root = path.join(import.meta.dirname, '..');
   const manifest = JSON.parse(fs.readFileSync(path.join(root, '.claude-plugin', 'plugin.json'), 'utf8'));
   // npm resolves a local package name before the published one, so npx runs from
