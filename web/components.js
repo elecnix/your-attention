@@ -1890,7 +1890,7 @@ export function Approvals({ card, answer, picks, edits, onToggle, onEdit }) {
 }
 
 // A card with the agent's own HTML. It shows only when the owner allows HTML cards, or asks to see this one.
-export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, onForward, onHandOver, onOpenError, answerStays, beforeComment = null }) {
+export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, onForward, onHandOver, onOpenError, answerStays, beforeComment = null, onBegin }) {
   const ref = React.useRef(null);
   // The comment draft belongs to the card, not its version, so a revision keeps what the person typed.
   const draftKey = `draft:${card.id}:comment`;
@@ -1911,6 +1911,9 @@ export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, onForward
   const { halted, away, showAgain } = useFrameFocus({ frameRef: ref, card, drawn: fontStyle !== null && (always || once === card.id), lastGesture: () => pageGestureAt, activationMs: ACTIVATION_MS, onReturn: () => setRefused(true) });
   // The form as the card last reported it, for a frame the page put away and for the one that follows it.
   const form = React.useRef(null);
+  const formAtLoad = React.useRef(undefined);
+  const beginRef = React.useRef(onBegin);
+  beginRef.current = onBegin;
   // Whether the frame on the page has loaded and holds that form, so it can answer for it.
   const ready = React.useRef(false);
   // A revision that leaves the HTML alone loads no new frame, so the form stays the one on screen.
@@ -1937,7 +1940,15 @@ export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, onForward
       if (!ref.current || e.source !== ref.current.contentWindow || !e.data) return;
       if (e.data.yourAttention === 'height') { const px = Number(e.data.height); if (px > 0) setHeight(Math.min(px, MAX_FRAME_HEIGHT)); return; }
       const values = typeof e.data.values === 'object' && e.data.values ? e.data.values : {};
-      if (e.data.yourAttention === 'form') { form.current = values; return; }
+      if (e.data.yourAttention === 'form') {
+        // The frame reports its fields once when it loads. A later report that differs means the person began to answer
+        // in the card's own page, which the page cannot see from outside the frame.
+        const said = JSON.stringify(values);
+        if (formAtLoad.current === undefined) formAtLoad.current = said;
+        else if (said !== formAtLoad.current) beginRef.current?.();
+        form.current = values;
+        return;
+      }
       if (e.data.yourAttention === 'session') {
         const href = e.data.href;
         if (typeof href === 'string' && SESSION_LINK.test(href)) gestured('a session link').then((ok) => { if (ok) openSessionLink(href, ref.current, card.id, onOpenError); });

@@ -1346,7 +1346,7 @@ export function App() {
         : current.broadcast && !current.closed
         ? h(BroadcastForm, { key: current.id, card: current, cards: state.cards, presence: state.presence, guidance: state.guidance, onDone: skip, onSkip: skip, onDismiss: (comment) => dismiss(current, {}, comment) })
         : current.html !== undefined
-        ? h(HtmlCard, { key: current.id, card: current, onOpenError: openFailed(current.id), beforeComment: beforeSend, onSkip: skip, answerStays: () => answerStays(current),
+        ? h(HtmlCard, { key: current.id, card: current, onOpenError: openFailed(current.id), beforeComment: beforeSend, onBegin: () => begin(current), onSkip: skip, answerStays: () => answerStays(current),
           onForward: offersForward(current) ? (values, comment) => passOn(current, 'forward', values, comment) : undefined,
           onHandOver: offersHandOver(current) ? (values, comment) => passOn(current, 'hand-over', values, comment) : undefined, allowed: !!(state.settings && state.settings.allowHtml), onAnswer: async (values, comment, { fromFrame = false } = {}) => {
           const images = pastedImages.payload(current.id);

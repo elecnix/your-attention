@@ -1,7 +1,7 @@
 // A revision of a card the person has started to answer says so above Send, until they send or dismiss it, and the
 // answer they began stays: a comment, a field, and a pick and comment the page stored before a reload. SPEC.md#late-answers.
 import { expect, test, type Page } from '@playwright/test';
-import { startInbox, type TestInbox } from './inbox.ts';
+import { htmlCardFrame, startInbox, type TestInbox } from './inbox.ts';
 
 let inbox: TestInbox;
 test.beforeAll(async () => { inbox = await startInbox(); });
@@ -96,6 +96,18 @@ test('the notice comes back after a reload, as the draft it guards does', async 
   await page.reload();
   await page.locator('.q', { hasText: 'Tag it now?' }).click();
   await expect(notice(page)).toHaveText(NOTICE);
+});
+
+test('typing in the page of an HTML card marks it begun, so a revision shows the notice', async ({ page }) => {
+  await inbox.server.inbox.setSettings({ allowHtml: true });
+  const html = (words: string) => `<p>${words}</p><label>Branch <input name="branch"></label>`;
+  await openCard(page, 'rv-html', 'Which branch to cut?', { html: html('Name the branch.') });
+  const frame = await htmlCardFrame(page);
+  await frame.locator('input[name="branch"]').fill('release/1.4');
+  await expect(notice(page)).toHaveCount(0);
+  await inbox.agent.post({ id: 'rv-html', agent: 's-rv-html', title: 'Which branch to cut?', html: html('Name the branch to cut from.'), priority: 'now' });
+  await expect(notice(page)).toHaveText(PLAIN);
+  await inbox.server.inbox.setSettings({ allowHtml: false });
 });
 
 test('Dismiss hides the notice and keeps the comment, and the next revision shows it again', async ({ page }) => {
