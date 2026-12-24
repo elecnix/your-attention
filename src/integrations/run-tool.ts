@@ -2,8 +2,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describeAnswer, describeCardFields, describeOpenCards, type Client } from '../client.ts';
-import { readsSomething, typeFromName, type SearchFilters } from '../core/inbox.ts';
+import { readsSomething, type SearchFilters } from '../core/inbox.ts';
 import { ATTACHMENT_TYPES, statedAttachmentType } from '../core/attachment-type.ts';
+import { typeFromName } from '../core/attachments.ts';
 import { sealedFields } from '../core/sealed.ts';
 import type { Approval, AskQuestion, CloseKind, FeedbackFinding, FeedbackVerdict, NewAttachment, NewCard, Option, Origin, PullRequest } from '../core/types.ts';
 import type { SecretRequests } from './secrets.ts';
