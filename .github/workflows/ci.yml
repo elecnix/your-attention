@@ -162,8 +162,13 @@ jobs:
       # neither image holds, so they would skip there and test nothing.
       - name: install age 1.4 and age-plugin-batchpass, for the secret age suites
         uses: ./.github/actions/setup-age
+      # en_CA and not fr_CA: its "p.m." moved a line wrap that fr_CA leaves alone, so en_CA catches that test (#677).
       - name: unit tests
-        run: npm run test:unit -- --test-reporter=tap --test-reporter-destination=${{ runner.temp }}/unit.tap --test-reporter=spec --test-reporter-destination=stdout
+        env:
+          LC_ALL: en_CA.UTF-8
+        run: |
+          node -e "const t = new Date(2026, 0, 1, 15).toLocaleTimeString(); console.log('Node writes a time as', t); if (!t.includes('p.m.')) { console.error('Node did not take LC_ALL=en_CA.UTF-8, so this job no longer tests another locale. Set on this step a locale that changes the line above, and change this check to match.'); process.exit(1); }"
+          npm run test:unit -- --test-reporter=tap --test-reporter-destination=${{ runner.temp }}/unit.tap --test-reporter=spec --test-reporter-destination=stdout
       - name: the secret age suites ran, rather than skipped
         run: node --disable-warning=ExperimentalWarning scripts/require-suites.ts "${{ runner.temp }}/unit.tap" "reading an age file" "the age source"
 

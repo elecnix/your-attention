@@ -20,9 +20,9 @@ const socketDirOf = (runtimeDir: string): string => socketDir({ XDG_RUNTIME_DIR:
  * leaves these tests as they are. */
 const runtime = (): string => fs.mkdtempSync(path.join(fs.realpathSync('/tmp'), 'ya-sk-'));
 
-/** What a shell's command wrote to stderr. A shell whose inherited locale is not installed warns about it first, which
- * says nothing about the command. */
-const said = (stderr: string): string => stderr.replace(/^[^\n]*warning: setlocale: [^\n]*\n/gm, '');
+/** What a shell's command wrote to stderr. A bash whose inherited locale is not installed warns about it first, which
+ * says nothing about the command, so that one line is left out and every other line stays. */
+const said = (stderr: string): string => stderr.replace(/^bash: warning: setlocale: LC_[A-Z]+: cannot change locale \([^)\n]*\)[^\n]*\n/gm, '');
 
 describe('the secrets socket of the Claude Code channel', { skip: process.platform === 'win32' }, () => {
   it('hands out a token only while a grant lives, and each token reads the variables once', async () => {
@@ -185,6 +185,12 @@ true`);
     const out = rewrite('git status', '/run/s.sock', 'tok', ['node', 'reader.ts']);
     assert.ok(out.startsWith(`eval "$('node' 'reader.ts' '/run/s.sock' 'tok')" && {\n`), out);
     assert.ok(out.includes('\ngit status\n}\n'), out);
+  });
+
+  it('leaves out of stderr the warning about an uninstalled locale, and nothing else', () => {
+    const warning = 'bash: warning: setlocale: LC_ALL: cannot change locale (en_CA.UTF-8)';
+    assert.equal(said(`${warning}\n${warning}: No such file or directory\nExit code 1\n`), 'Exit code 1\n');
+    for (const other of ['bash: warning: here-document delimited by end-of-file\n', 'bash: line 1: nope: command not found\n', `Exit code 1 ${warning}\n`, '']) assert.equal(said(other), other);
   });
 
   it('reports a failed command as text and ends with status 0, so the hook that masks its output still runs', () => {
