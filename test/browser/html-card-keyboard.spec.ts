@@ -226,16 +226,32 @@ test('the group around the card gets the focus after the page stops a card that 
   await expect(group(page)).toBeFocused();
 });
 
+test('the comment box keeps the person\'s keys when a card revised while they rest there moves the focus', async ({ page }) => {
+  await sayWhenShown(page, '.html-stopped');
+  const lines = await openUntouched(page);
+  const comment = page.getByRole('textbox', { name: 'Comment', exact: true });
+  await comment.click();
+  await page.waitForTimeout(6_000);
+  await inbox.agent.post({ id: 'keys', agent: 's-keys', title: 'Pick a colour', html: `${CARD}<input id=own><script>setTimeout(function () { document.getElementById('own').focus(); }, 1000);</script>`, priority: 'now' });
+  await expect.poll(() => lines.includes('shown .html-stopped'), { timeout: 10_000 }).toBe(true);
+  await page.keyboard.type('mine');
+  await expect(comment).toBeFocused();
+  await expect(comment).toHaveValue('mine');
+});
+
 test.describe('on a touch screen', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
 
   test('the first tap in a card revised while the person rests in the comment box answers it', async ({ page }) => {
+    test.setTimeout(60_000);
     const html = (n: number) => `<button id=b onclick="yourAttention.answer({colour:'blue'},'')" style="font-size:24px;padding:12px">Blue ${n}</button><script>console.log('card drawn ${n}')</script>`;
     const lines = await openUntouched(page, html(1));
-    await page.getByRole('textbox', { name: 'Comment', exact: true }).tap();
+    const comment = page.getByRole('textbox', { name: 'Comment', exact: true });
+    await comment.tap();
     await page.waitForTimeout(6_000);
     await inbox.agent.post({ id: 'keys', agent: 's-keys', title: 'Pick a colour', html: html(2), priority: 'now' });
     await expect.poll(() => lines.includes('card drawn 2')).toBe(true);
+    await expect(comment).toBeFocused();
     const at = await centre(page.frameLocator('iframe.html-card').locator('#b'));
     // Past any activation that the test's own reads gave the page.
     await page.waitForTimeout(5_500);
