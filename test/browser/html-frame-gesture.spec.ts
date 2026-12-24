@@ -32,6 +32,12 @@ const openUntouched = (page: Page) => page.goto(`${inbox.server.url}/#token=${in
 
 /** Let the activation of the page's load run out, so the next click inside the card is the only gesture that counts. */
 const afterLoad = (page: Page) => page.waitForTimeout(5_500);
+// The page refuses a click in the card within a quarter second of its load, by design (see SPEC.md, the html field), so
+// a test that clicks at machine speed waits out that quarter second first.
+const pastLoadWindow = (page: Page) => page.waitForFunction(() => {
+  const nav = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
+  return !!nav && nav.loadEventEnd > 0 && performance.now() - nav.loadEventEnd > 300;
+});
 
 test('ignores an answer message sent without a user activation', async ({ page }) => {
   const lines = consoleLines(page);
@@ -306,6 +312,54 @@ test('takes an answer message sent just after a click inside the card, a second 
   expect(lines.filter((l) => l.includes('card early ('))).toEqual([]);
 });
 
+// The refusal here is deliberate and safe, so keep it. The page counts its own load as a gesture a quarter second late,
+// because a navigation may activate the page with no event, and a click in the card inside that quarter second cannot be
+// told from such an activation. The person reads the refusal line and clicks again, and the second click answers.
+test('refuses, by design, a click inside the card within a quarter second of the page\'s load, and takes the next click', async ({ page }) => {
+  const lines = consoleLines(page);
+  const html = "<button id=b style='display:block;width:240px;height:80px' onclick=\"yourAttention.answer({colour:'blue'},'')\">Blue</button>";
+  await inbox.agent.post({ id: 'early-click', agent: 's-gesture', title: 'Pick a colour', html, priority: 'now' });
+  // An image the test holds back keeps the page's load from firing until the card's frame is drawn, so the click lands
+  // just after the load, whatever this machine's speed.
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await page.route(`${inbox.server.url}/`, async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, body: (await response.text()).replace('</body>', '<img src="/held-back.png" alt=""></body>') });
+  });
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+  await page.route('**/held-back.png', async (route) => { await held; await route.fulfill({ contentType: 'image/png', body: png }); });
+  await page.addInitScript(() => {
+    if (window !== window.top) return;
+    addEventListener('load', () => console.log('page loaded'), true);
+    new MutationObserver(() => { if (document.querySelector('.html-checking')) document.documentElement.dataset['held'] = 'yes'; })
+      .observe(document, { childList: true, subtree: true });
+  });
+  await page.goto(`${inbox.server.url}/#token=${inbox.server.ownerToken}`, { waitUntil: 'commit' });
+  await expect.poll(async () => (await page.locator('iframe.html-card').boundingBox())?.height ?? 0).toBeGreaterThan(60);
+  const card = await page.locator('iframe.html-card').boundingBox();
+  if (!card) throw new Error('no card frame');
+  expect(lines).not.toContain('page loaded');
+  const loaded = page.waitForEvent('console', (m) => m.text() === 'page loaded');
+  release();
+  await loaded;
+  // The click lands 100 ms after the load: past the 20 ms the page adds to an activation's five seconds, and inside the
+  // quarter second. It has to, or this test proves nothing.
+  const since = Date.now();
+  await page.waitForTimeout(100);
+  await page.mouse.click(card.x + 40, card.y + 30);
+  expect(Date.now() - since).toBeLessThan(200);
+  // Until the wait ends, the test reads only the console and the inbox: a Playwright call into the page would give the
+  // page an activation of its own.
+  await expect.poll(() => ignored(lines, 'early-click', 'refused-after-wait').length, { timeout: 8_000 }).toBe(1);
+  expect(ignored(lines, 'early-click', 'page-activation')).toHaveLength(1);
+  expect(await page.evaluate(() => document.documentElement.dataset['held'] ?? 'no')).toBe('yes');
+  await expect(page.locator('.html-refused')).toHaveText(REFUSED);
+  expect((await inbox.state()).answers['early-click']).toBeUndefined();
+  await page.mouse.click(card.x + 40, card.y + 30);
+  await expect.poll(async () => (await inbox.state()).answers['early-click']?.values, { timeout: 1_500 }).toEqual({ colour: 'blue' });
+});
+
 test('holds a message from the card only for what remains of the page\'s own activation, and shows why', async ({ page }) => {
   const focus: number[] = [];
   page.on('request', (r) => { if (r.url().includes('/v1/focus')) focus.push(Date.now()); });
@@ -334,6 +388,7 @@ test('sends an answer message from a click inside the card that follows the pers
   const html = "<button id=b onclick=\"yourAttention.answer({colour:'green'},'')\">Green</button>";
   await inbox.agent.post({ id: 'typed', agent: 's-gesture', title: 'Pick a colour', html, priority: 'now' });
   await inbox.open(page);
+  await pastLoadWindow(page);
   await page.locator('.html-answer textarea').fill('Green, please.');
   await page.locator('.html-answer textarea').press('End');
   await leaveField(page);
@@ -418,6 +473,7 @@ test('an answer from the card approves nothing, after a click inside the card to
   await inbox.agent.post({ id: 'frame-approval', agent: 's-gesture', title: 'Push the tag?', html, approvals, priority: 'now' });
   await inbox.agent.post({ id: 'form-approval', agent: 's-gesture-2', title: 'Push the branch?', html, approvals, priority: 'now' });
   await inbox.open(page);
+  await pastLoadWindow(page);
   await page.locator('.q', { hasText: 'Push the tag?' }).click();
   await (await htmlCardFrame(page)).locator('#b').click();
   await expect.poll(async () => (await inbox.state()).answers['frame-approval']?.values, { timeout: 15_000 }).toEqual({ approval_0: false, approval_1: 'Yes, from the card.' });
