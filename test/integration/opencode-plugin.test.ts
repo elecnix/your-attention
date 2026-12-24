@@ -145,6 +145,20 @@ describe('the OpenCode plugin', () => {
     await until(async () => (await h.card('oc-ret-restart'))?.returnNotices?.at(-1)?.readAt);
   });
 
+  it('follows the session a return was sent to, not the one that holds the card since a hand-over', async () => {
+    await returnedWhileAway('oc-ret-moved', 'ses_from');
+    assert.equal((await h.owner('POST', '/v1/cards/oc-ret-moved/hand-over', { to: 'opencode:ses_to' })).status, 200);
+    // The session has heard of the hand-over, so the unread return is the one thing that waits for it.
+    const move = (await h.card('oc-ret-moved'))!.reassignedFrom!.at(-1)!;
+    await new Client({ url: h.server.url, token: h.agentToken }).ackDeparture({ type: 'handed-over', card: { id: 'oc-ret-moved' }, at: move.at } as never);
+    assert.ok((await h.card('oc-ret-moved'))!.reassignedFrom!.at(-1)!.leftReadAt);
+    await h.owner('POST', '/v1/cards/oc-ret-moved/close', { kind: 'retracted', outcome: 'test over' });
+    await seen('ses_to');
+    await seen('ses_from');
+    await until(() => prompts.find((p) => p.id === 'ses_from' && p.text.includes('sent back card oc-ret-moved')));
+    assert.equal(await online('ses_to'), false);
+  });
+
   it('does not follow a session whose only return notice is already read', async () => {
     await returnedWhileAway('oc-ret-read', 'ses_read');
     const at = (await h.card('oc-ret-read'))!.returnNotices!.at(-1)!.at;
