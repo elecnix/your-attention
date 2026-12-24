@@ -1405,7 +1405,7 @@ Parse error on line 2:
 
 The inbox ignores a report on a closed or answered card, so a second page that draws the same card doesn't send it back twice. A system card shows its diagrams as source, and the inbox refuses a report on one with 400. A raw HTTP post that skips the client check still gets its error this way, once the page shows the card.
 
-`npm run cpu-budget` measures the CPU time of the hosted request paths, on the largest inputs the inbox takes, against the 10 ms.
+`npm run cpu-budget` measures the CPU time of the hosted request paths, on the largest inputs the inbox takes, against the 10 ms. CI runs it with `--figures-only` on a pull request that changes `src/core/`, `src/cloudflare/` or the script, and fails only when a case gives no figure.
 
 ## Priority levels
 

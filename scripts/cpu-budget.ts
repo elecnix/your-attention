@@ -1,7 +1,8 @@
 // Measures the CPU time of the hosted inbox's request paths on the largest inputs it accepts, against the 10 ms that the
 // Workers Free plan gives each request. It runs the Durable Object's inbox, with its storage adapter on node:sqlite, and
 // each path in a fresh process, so the first request pays for compiling the code as it would in a new isolate.
-// Run it with `npm run cpu-budget`. It exits with 1 when the warm median of a path goes over the budget. The first request
+// Run it with `npm run cpu-budget`. It exits with 1 when a case gives no figure or the warm median of a path goes over
+// the budget. With --figures-only, which CI passes, only a case that gives no figure makes it exit with 1. The first request
 // prints for information only: in Node it also compiles the JavaScript fetch classes, which workerd implements natively.
 import { spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
@@ -9,7 +10,7 @@ import { DurableSqlStorage } from '../src/cloudflare/storage.ts';
 import { createHandler } from '../src/core/http.ts';
 import { Inbox, MAX_CARD_BYTES, PURGE_AFTER_MS, PURGE_BATCH } from '../src/core/inbox.ts';
 import { newPinKey, pinKey } from '../src/core/pin.ts';
-import { HOSTED_SHOWN_CARDS } from '../src/core/summary.ts';
+import { type CardSummary, HOSTED_SHOWN_CARDS } from '../src/core/summary.ts';
 import { MemoryBlobs } from '../src/core/storage.ts';
 import { dataPoint } from '../src/core/telemetry.ts';
 
@@ -55,6 +56,9 @@ const maxCard = (id: string) => ({ id, agent: 'budget', title: `Card ${id}`, tex
 /** The tag keys and values of the tagged cases are this long, past the 64 characters an inbox starts with. */
 const TAG_CHARS = 100;
 
+/** The [[links]] in each card of the largest summaries, which is the most a summary keeps. */
+const LINKS = 20;
+
 type Run = { prepare?: () => Promise<void>; run: () => Promise<Response> };
 type Path = { name: string; setup: () => Promise<Run> };
 
@@ -95,13 +99,15 @@ const PATHS: Path[] = [
     h.inbox.setSettings({ maxTagChars: TAG_CHARS });
     const long = (n: number, i: number) => `${i} ${'w'.repeat(n)}`.slice(0, n);
     for (let i = 0; i < HOSTED_SHOWN_CARDS; i++) {
-      const links = Array.from({ length: 20 }, (_, j) => `[[${long(78, i * 20 + j)}]]`).join(' ');
+      const links = Array.from({ length: LINKS }, (_, j) => `[[${long(78, i * LINKS + j).replace(' ', '-')}]]`).join(' ');
       h.inbox.postCard({ token: 'budget', role: 'agent' }, {
         id: `m${i}`, agent: `a${i % 50}`, title: long(300, i), text: `${links} ${'x'.repeat(4000)}`, status: long(200, i), from: long(80, i),
         tags: Object.fromEntries(Array.from({ length: 10 }, (_, j) => [long(TAG_CHARS, j), long(TAG_CHARS, i)])), origin: { name: long(200, i), harness: 'claude-code' },
         options: [{ id: 'y', label: 'Yes' }, { id: 'n', label: 'No' }],
       });
     }
+    const full = h.store.list<CardSummary>('summaries').filter((c) => c.links?.length === LINKS).length;
+    if (full !== HOSTED_SHOWN_CARDS) throw new Error(`${full} of ${HOSTED_SHOWN_CARDS} summaries have their ${LINKS} links`);
     return { run: () => h.call('GET', '/v1/state', h.owner) };
   } },
   { name: `GET /v1/guidance, ${HOSTED_SHOWN_CARDS} tagged cards and ${PURGE_BATCH} cleared inside the window, the most it counts`, setup: async () => {
@@ -150,14 +156,22 @@ const PATHS: Path[] = [
   } },
   { name: 'the daily usage report, a week of days with 1,000 distinct keys each', setup: async () => {
     let day = Date.UTC(2026, 9, 1);
-    const inbox = new Inbox(durableStorage(), () => day, new MemoryBlobs(), { keepPresence: true, clientChecks: true, usageAlwaysOn: true });
+    const store = durableStorage();
+    const inbox = new Inbox(store, () => day, new MemoryBlobs(), { keepPresence: true, clientChecks: true, usageAlwaysOn: true });
     for (let d = 0; d < 7; d++, day += 86_400_000) {
       for (let i = 0; i < 1000; i++) { inbox.usage.saw('agents', `agent-${d}-${i}`); inbox.usage.saw('tokens', `token-${d}-${i}`); inbox.usage.saw('instances', `inst-${d}-${i}`); inbox.usage.saw('pages', `page-${d}-${i}`); }
       inbox.usage.record('cards');
     }
+    // A run reports the week and forgets it, so each run starts from the record as the fill left it: the last day still
+    // holds its keys, which the first request after that day turns into counts.
+    const week = store.get<{ today?: { sets: Record<string, string[]> } }>('meta', 'telemetry');
+    const keys = Object.values(week?.today?.sets ?? {}).map((k) => k.length);
+    if (keys.join() !== '1000,1000,1000,1000') throw new Error(`the last day holds [${keys}] distinct keys, where each of its 4 sets takes 1000`);
     // What InboxObject.sendUsage does at the next request after the days end.
-    return { run: async () => {
-      for (const d of inbox.usage.due()) { dataPoint(inbox.usage.report(d, 'hosted')); inbox.usage.done(d.day); }
+    return { prepare: async () => { store.put('meta', 'telemetry', structuredClone(week)); }, run: async () => {
+      const due = inbox.usage.due();
+      if (due.length !== 7) throw new Error(`${due.length} days wait to be reported, where a week is 7`);
+      for (const d of due) { dataPoint(inbox.usage.report(d, 'hosted')); inbox.usage.done(d.day); }
       return new Response(null, { status: 204 });
     } };
   } },
@@ -184,20 +198,24 @@ async function measure(path: Path): Promise<{ first: number; median: number }> {
   return { first, median: warm[Math.floor(warm.length / 2)] ?? 0 };
 }
 
-if (process.argv[2] !== undefined) {
+/** CI runs the script to see that every case still gives a figure. A shared runner's CPU time says little about the budget. */
+const figuresOnly = process.argv[2] === '--figures-only';
+
+if (process.argv[2] !== undefined && !figuresOnly) {
   // The reason goes on a line of its own, so the parent can put it beside the case's name.
   const result = await measure(PATHS[Number(process.argv[2])]!).catch((e: unknown) => { process.stderr.write(`${e instanceof Error ? e.message : String(e)}\n`); process.exit(1); });
   process.stdout.write(JSON.stringify(result));
 } else {
   let over = false;
+  let failed = false;
   console.log(`CPU time per request, budget ${BUDGET_MS} ms (Workers Free plan). First request in a fresh process, then the warm median of ${RUNS}.`);
   for (const [i, path] of PATHS.entries()) {
     const child = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', import.meta.filename, String(i)], { encoding: 'utf8' });
-    if (child.status !== 0) { console.log(`${path.name}: failed: ${child.stderr?.trim() || child.error?.message || `the process ended with ${child.signal ?? child.status}`}`); over = true; continue; }
+    if (child.status !== 0) { console.log(`${path.name}: failed: ${child.stderr?.trim() || child.error?.message || `the process ended with ${child.signal ?? child.status}`}`); failed = true; continue; }
     const { first, median } = JSON.parse(child.stdout) as { first: number; median: number };
     const fits = median <= BUDGET_MS;
     over ||= !fits;
     console.log(`${fits ? 'fits' : 'OVER'}  ${median.toFixed(2).padStart(7)} ms warm  ${first.toFixed(2).padStart(7)} ms first  ${path.name}`);
   }
-  process.exitCode = over ? 1 : 0;
+  process.exitCode = failed || (over && !figuresOnly) ? 1 : 0;
 }
