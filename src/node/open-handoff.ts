@@ -27,6 +27,8 @@ export type HandOff = 'sent' | 'unchecked' | 'unopened' | 'refused' | 'unfetched
  * seconds, more for a sandboxed one that unpacks itself after an update. A minute covers that, and the sign-in code
  * behind the address lasts five. */
 export const WAIT_MS = 60_000;
+/** How long past the time limit a redirect on its way may take to close. */
+const CLOSE_GRACE_MS = 1_000;
 
 /** Run a tool the check asks, and give its lines only when it ended by itself, in time, with status 0, and ended its
  * last line. Anything else gives nothing, which refuses: output cut short can name another process or user. */
@@ -188,7 +190,7 @@ export async function handOff(target: string, open: (address: string, failed: ()
   }
   return new Promise<HandOff>((resolve) => {
     let refused = false;
-    let sent = false;
+    let sent: http.ServerResponse | undefined;
     let done = false;
     const finish = (how: HandOff): void => {
       if (done) return;
@@ -197,9 +199,13 @@ export async function handOff(target: string, open: (address: string, failed: ()
       close();
       resolve(how);
     };
-    // Once the redirect is on its way, its `close` ends the wait, so the time limit says nothing.
-    const timer = setTimeout(() => {
-      if (!sent) finish(refused ? 'refused' : 'unfetched');
+    const written = (res: http.ServerResponse): HandOff => (res.writableFinished ? 'sent' : 'unfetched');
+    // The time limit ends the wait in every case. A redirect on its way gets a moment more for its `close`, and if that
+    // never comes, the answer is what is known by then.
+    let timer = setTimeout(() => {
+      if (!sent) return finish(refused ? 'refused' : 'unfetched');
+      const res = sent;
+      timer = setTimeout(() => finish(written(res)), CLOSE_GRACE_MS);
     }, waitMs);
     const answer = (res: http.ServerResponse, status: number, headers: Record<string, string>, body = ''): void => {
       res.writeHead(status, { 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', connection: 'close', ...headers }).end(body);
@@ -221,8 +227,8 @@ export async function handOff(target: string, open: (address: string, failed: ()
         // Behind an earlier answer on its connection, which closes it, a redirect is never written, and Node 22 never
         // closes that response either. So the address stays, and the wait goes on.
         if (!res.socket) return;
-        sent = true;
-        res.once('close', () => finish(res.writableFinished ? 'sent' : 'unfetched'));
+        sent = res;
+        res.once('close', () => finish(written(res)));
         answer(res, 302, { location });
       })();
     });

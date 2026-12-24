@@ -110,6 +110,24 @@ describe('the address open gives the browser', () => {
     assert.equal(await handed, 'sent');
   });
 
+  // No single event may be what ends the command: here the response's `close` is never emitted.
+  for (const [written, expected] of [[true, 'sent'], [false, 'unfetched']] as const) {
+    it(`ends with ${expected} when the redirect's response ${written ? 'is' : 'is not'} written and never closes`, { timeout: 15_000 }, async (t: TestContext) => {
+      const { emit, end } = http.ServerResponse.prototype;
+      t.mock.method(http.ServerResponse.prototype, 'emit', function (this: http.ServerResponse, ...args: Parameters<typeof emit>) {
+        return this.statusCode === 302 && args[0] === 'close' ? false : emit.apply(this, args);
+      });
+      if (!written) {
+        t.mock.method(http.ServerResponse.prototype, 'end', function (this: http.ServerResponse, ...args: Parameters<typeof end>) {
+          return this.statusCode === 302 ? this : end.apply(this, args);
+        });
+      }
+      const { address, handed } = await started({ owns: yes, waitMs: 2_000 });
+      void get(address).catch(() => {});
+      assert.equal(await handed, expected);
+    });
+  }
+
   // A redirect queued behind an earlier answer on the same connection never goes out, although its response closes.
   it('does not say sent when the redirect was queued and never written', async () => {
     const { address, handed } = await started({ owns: yes, waitMs: 500 });
