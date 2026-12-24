@@ -264,6 +264,9 @@ export const optionId = (o) => o.id ?? o.label;
 // A pick names the option and its label both, so a pick stays only while the revised card still offers that option.
 export const optionValue = (o) => `${optionId(o)}:${o.label}`;
 
+/** The card as a client draws it. A card stored before the inbox checked `options` can hold a value that is not a list, or
+ * an entry with no label, and such a card draws as one without options. */
+export const readableCard = (c) => (c.options === undefined || (Array.isArray(c.options) && c.options.every((o) => typeof o?.label === 'string')) ? c : { ...c, options: undefined });
 const keepsOwnForm = (c) => !!c.body && (/\bForm\(/.test(c.body) || (!c.options?.length && !c.questions?.length));
 // The page draws a card's options as boxes unless the card brings its own HTML, form or kind of form.
 const drawsOptions = (c) => !!c.options?.length && c.html === undefined && !c.broadcast && !keepsOwnForm(c);

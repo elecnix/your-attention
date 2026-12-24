@@ -5,7 +5,7 @@ import { addressWithKey, hashWithoutKey } from './inbox-key.js';
 import { PinForm, PinUnlock, lockTab, neverAsk } from './pin.js';
 import { BarTipButton, PasskeysLink, SettingsPane } from './settings.js';
 import { clearPasted, installPaste, pastedImages } from './paste-images.js';
-import { ImageZoomHost, StartLine, OneTimeCodesLink, Approvals, AgentMessageDialog, AgentPin, AgentSendIcon, CardHeader, CardProse, GrantRevoke, CodeSignIn, Attachments, BroadcastForm, CardView, ClosedCard, DevicesLink, DrawFaults, drawFaultsOf, HtmlCard, LinkedText, NotifyToggle, openSession, openSessionLink, PhoneLink, PinMove, SecretHoldings, TagPin, UsageNotice, AllAgents, ForwardDialog, MAX_FORWARD_NOTE, answerValues, approvalValues, forgetComment, forgetDrafts, holdsSealedField, unsentComment, forgetSecrets, refusePrivileged, sealSecrets, secretFieldsOf, useTelemetry, describe, hasCommentField, formValues, presenceOf, recommendedOptions, waitingAnswer } from './components.js';
+import { ImageZoomHost, StartLine, OneTimeCodesLink, Approvals, AgentMessageDialog, AgentPin, AgentSendIcon, CardBoundary, CardHeader, CardProse, GrantRevoke, CodeSignIn, Attachments, BroadcastForm, CardView, ClosedCard, DevicesLink, Drawn, DrawFaults, drawFaultsOf, HtmlCard, LinkedText, NotifyToggle, openSession, openSessionLink, PhoneLink, PinMove, SecretHoldings, TagPin, UsageNotice, AllAgents, ForwardDialog, MAX_FORWARD_NOTE, answerValues, approvalValues, forgetComment, forgetDrafts, holdsSealedField, unsentComment, forgetSecrets, refusePrivileged, sealSecrets, secretFieldsOf, useTelemetry, describe, hasCommentField, formValues, presenceOf, recommendedOptions, waitingAnswer } from './components.js';
 import { CardMarks, PresencePill } from './card-marks.js';
 import { after, agentName, beside, broomTip, buildQueue, closedIcon, closedTip, drawnCards, searchCount, groupByFits, handedOver, handledOutcome, messageMark, movePin, notifies, outboxMark, reassignments, samePin, BROOM_STATES, SECTION_ID, triageNote, withMoves } from './queue.js';
 import { knownIds, sweepKey } from './notices.js';
@@ -1239,6 +1239,7 @@ export function App() {
   } else if (!detail || !detail.card) {
     main = h('div', { className: 'focus-card done', 'aria-busy': 'true' }, `Loading ${current.title}…`);
   } else {
+    const draw = () => {
     const a = detail.answer;
     // The secrets this agent holds, from the reply's own list of live records, less the ones the person forgot here.
     const heldSecrets = (current.heldSecrets || []).filter((s) => s.state === 'live' && !(forgottenSecrets[current.id] || []).includes(s.id));
@@ -1378,19 +1379,21 @@ export function App() {
         h(Icon, { name: 'read', cls: 's read', dim: !a.readAt, tip: a.readAt ? `Read by the agent at ${time(a.readAt)}` : 'Not read by the agent yet' }),
         !a.readAt && h('button', { className: 'btn', onClick: () => api(`${BASE}v1/cards/${current.id}/force`, {}) }, a.forcedAt ? `Force-sent at ${time(a.forcedAt)}. Send again` : 'Force-send')),
       backlinks.length > 0 && h('div', { className: 'chain' }, 'Linked from ', backlinks.map((c, i) => h(React.Fragment, { key: c.id }, i ? ', ' : '', h('a', { onClick: () => open(c.id) }, c.title)))),
-      prev && h('details', { className: 'earlier', 'data-card': prev.id },
+      prev && h(CardBoundary, { card: prev, line: 'The page couldn\'t draw the card before this one.' }, h(Drawn, { draw: () => h('details', { className: 'earlier', 'data-card': prev.id },
         h('summary', null, 'The card before this one, and your answer'),
         h('div', { className: 'turn' },
           h('h4', null, h('a', { onClick: () => open(prev.id) }, prev.title)),
           prev.text && h(DrawFaults.Provider, { value: drawFaultsOf(prev) }, h(LinkedText, { ...links, text: prev.text, diagrams: prev.kind !== 'system' })),
-          h('div', { className: 'ans' }, prevDetail.answer ? describe(prev, prevDetail.answer) : 'You did not answer it.'))));
+          h('div', { className: 'ans' }, prevDetail.answer ? describe(prev, prevDetail.answer) : 'You did not answer it.'))) })));
     // A diagram or a body the page cannot draw goes back to the card's agent.
-    main = h(DrawFaults.Provider, { value: drawFaultsOf(current) }, s === 'closed'
+    return h(DrawFaults.Provider, { value: drawFaultsOf(current) }, s === 'closed'
       // The summary has the closure as soon as the state does, before the whole card arrives again. In focus mode the card
       // stays open under its closed line, since the person is reading it.
       ? h(ClosedCard, { key: `closed:${current.id}`, closed: current.closed || shown.closed, card: current, onNext: skip, animate: !!closing[current.id], open: !!current.archivedAt || !!focusMode,
         ...(current.archivedAt || current.broadcast ? {} : { onSendLate: (draft) => sendLate(current, draft), onDiscardLate: () => discardLate(current) }) }, card)
       : card);
+    };
+    main = h(CardBoundary, { card: current, onDismiss: () => dismiss(current, {}, '') }, h(Drawn, { draw }));
   }
 
   return h(React.Fragment, null,

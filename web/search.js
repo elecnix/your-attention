@@ -46,7 +46,9 @@ const around = (label, text, term) => {
 /** Null when the card lacks a term, else `{snippet}` with the first term's place outside the title, when it is not in the title. */
 export function matchCard(terms, summary, detail) {
   if (!terms.length) return {};
-  const fields = fieldsOf(summary, detail).map(([label, text]) => [label, String(text || '')]);
+  let fields;
+  // A card stored with a field this cannot read is not found, and every other card still is.
+  try { fields = fieldsOf(summary, detail).map(([label, text]) => [label, String(text || '')]); } catch { return null; }
   const lower = fields.map(([, text]) => fold(text));
   const all = lower.join('\n');
   if (!terms.every((t) => all.includes(t))) return null;

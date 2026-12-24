@@ -1,7 +1,7 @@
 // Posts and patches end as they did at commit 40615dcf, before one prepared value replaced the arguments of a commit.
 //
 // Each seed starts a few calls on one card at the same time, lets their waits end in an order of its own, and may refuse
-// one write. The fixture holds what each call returned and what the inbox kept. Never make the fixture again from the
+// one write. The fixture holds the version or the error of each call, and a summary of the card and its files. Never make the fixture again from the
 // code of today to turn this test green: a seed that differs is a call that ends in another way.
 //
 // Nine seeds end otherwise than at that commit, on purpose: 27, 36, 151, 166, 210, 426, 496, 518 and 598. Each refuses a
@@ -32,7 +32,7 @@ function random(seed: number): () => number {
 }
 
 /** What one seed ends with. `ended` is each call's result, then the card, the files, the charge and what each commit got
- * of its lookup. `rows` is every row and every write in its order, which a comparison of two commits reads. */
+ * of its lookup. `rows` is every row and every write in its order, for a person who compares two commits with a script. No test reads it. */
 async function run(seed: number): Promise<{ ended: string; rows: string }> {
   const next = random(seed);
   const chance = (x: number) => next() < x;
@@ -139,5 +139,35 @@ describe('posts and patches that start together, with and without a refused writ
     const now: Record<string, string> = {};
     for (const seed of Object.keys(ENDED)) now[seed] = (await run(Number(seed))).ended;
     assert.deepEqual(now, ENDED);
+  });
+});
+
+describe('a post with more than one fault', () => {
+  /** An inbox with a capability that refuses a card titled "needs a machine", and that says when it looks a card up. */
+  const setup = () => {
+    const looked: string[] = [];
+    const cap = {
+      needs: (input: NewCard) => (input.title === 'needs a machine' ? { machine: 'carrier', refusal: 'no such machine' } : 'none'),
+      check: () => {}, decide: () => ({ values: {} }), redact: (_: string, v: unknown) => v, describe: () => undefined, revoke: () => {}, fields: () => [],
+      prepare: async (input: NewCard) => { looked.push(String(input.title)); },
+    } as unknown as Capability;
+    const inbox = new Inbox(new MemoryStorage(), () => NOW, new MemoryBlobs(), {
+      capabilities: [cap], checkDiagram: Object.assign(async () => 'no such diagram', { version: '1' }),
+    });
+    return { looked, post: (title: string, more: Partial<NewCard>) => inbox.postCardWithFiles(agent, { id: 'c1', agent: 's1', title, ...more }) };
+  };
+  const tooMany = Array.from({ length: 11 }, () => ({ src: 'https://example.com/a.png' }));
+
+  it('hears that its machine is missing before the inbox looks anything up', async () => {
+    const { looked, post } = setup();
+    await assert.rejects(post('needs a machine', { text: DIAGRAM('bad'), attachments: tooMany }), /no such machine/);
+    assert.deepEqual(looked, []);
+  });
+
+  it('hears of a diagram that does not parse before it hears of too many attachments', async () => {
+    const { looked, post } = setup();
+    await assert.rejects(post('q', { text: DIAGRAM('bad'), attachments: tooMany }), /no such diagram/);
+    assert.deepEqual(looked, ['q']);
+    await assert.rejects(post('q', { attachments: tooMany }), /at most \d+ attachments/);
   });
 });
