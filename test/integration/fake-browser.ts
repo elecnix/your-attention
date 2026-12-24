@@ -17,7 +17,9 @@ export function fakeBrowser(bin: string): FakeBrowser {
   const args = path.join(bin, 'opener-args');
   const reached = path.join(bin, 'reached');
   fs.mkdirSync(bin, { recursive: true });
-  const script = `#!/bin/sh\nprintf '%s\\n' "$@" >> '${args}'\ncurl --silent --noproxy '*' --output /dev/null --write-out '%{redirect_url}' "$1" > '${reached}.part'\nmv '${reached}.part' '${reached}'\n`;
+  // A single quote in a shell's quoted word ends it, so each one is written as '\\''.
+  const quoted = (file: string): string => `'${file.replaceAll("'", "'\\''")}'`;
+  const script = `#!/bin/sh\nprintf '%s\\n' "$@" >> ${quoted(args)}\ncurl --silent --noproxy '*' --output /dev/null --write-out '%{redirect_url}' "$1" > ${quoted(`${reached}.part`)}\nmv ${quoted(`${reached}.part`)} ${quoted(reached)}\n`;
   for (const name of ['xdg-open', 'open']) fs.writeFileSync(path.join(bin, name), script, { mode: 0o755 });
   const read = (file: string): string | undefined => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : undefined);
   return { args: () => read(args), reached: () => read(reached), forget: () => { for (const f of [args, reached]) fs.rmSync(f, { force: true }); } };

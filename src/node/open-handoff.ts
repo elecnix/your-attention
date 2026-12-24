@@ -197,7 +197,10 @@ export async function handOff(target: string, open: (address: string, failed: ()
       close();
       resolve(how);
     };
-    const timer = setTimeout(() => finish(refused ? 'refused' : 'unfetched'), waitMs);
+    // Once the redirect is on its way, its `close` ends the wait, so the time limit says nothing.
+    const timer = setTimeout(() => {
+      if (!sent) finish(refused ? 'refused' : 'unfetched');
+    }, waitMs);
     const answer = (res: http.ServerResponse, status: number, headers: Record<string, string>, body = ''): void => {
       res.writeHead(status, { 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', connection: 'close', ...headers }).end(body);
     };

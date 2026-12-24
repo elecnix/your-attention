@@ -9,6 +9,7 @@ import path from 'node:path';
 import { describe, it, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
 import { handOff, insideWsl, linuxOwner, lsofOwner, ownedInProcTable, ownerCheck, pidInNetstat, readTables, windowsOwner, type OwnerCheck } from '../../src/node/open-handoff.ts';
+import { fakeBrowser } from './fake-browser.ts';
 import { until } from './harness.ts';
 
 const run = promisify(execFile);
@@ -93,6 +94,33 @@ describe('the address open gives the browser', () => {
     const failing = await started({ owns: yes });
     failing.failed();
     assert.equal(await failing.handed, 'unopened');
+  });
+
+  it('says sent when the time ends after the redirect went out', async (t: TestContext) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const end = http.ServerResponse.prototype.end;
+    // The time limit ends right after the redirect is written, before the response has closed.
+    t.mock.method(http.ServerResponse.prototype, 'end', function (this: http.ServerResponse, ...args: Parameters<typeof end>) {
+      const res = end.apply(this, args);
+      if (this.statusCode === 302) t.mock.timers.tick(1_000);
+      return res;
+    });
+    const { address, handed } = await started({ owns: yes, waitMs: 1_000 });
+    void get(address).catch(() => {});
+    assert.equal(await handed, 'sent');
+  });
+
+  it('runs its stand-in browser from a folder whose name has a quote', { skip: process.platform === 'win32' ? 'the stand-in is a shell script' : false }, async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ya-it's-"));
+    try {
+      const browser = fakeBrowser(dir);
+      const { address, handed } = await started({ owns: yes });
+      await run(path.join(dir, 'xdg-open'), [address]);
+      assert.equal(browser.reached(), TARGET);
+      assert.equal(await handed, 'sent');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('answers a browser that first opened a spare connection, and closes that one', async () => {
