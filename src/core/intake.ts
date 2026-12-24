@@ -208,10 +208,11 @@ export interface CardParts extends BodyContent, Pick<Card, 'attachments' | 'tags
   otp: string[];
 }
 
-/** The card a request makes: a new one, or the next version of `stored`. This is the one place that says what a revision
- * does to each field. A field read from `request` alone is cleared by a post that leaves it out, one that falls back to
- * `stored` is kept, and one the literal does not name is dropped. A patch goes through the same rules, with the request
- * `patchRequest` makes. The capabilities then put their own fields in the form the inbox stores.
+/** The card a request makes: a new one, or the next version of `stored`. This is the place that says what a revision
+ * does to each field, with the parts `draftBody`, `draftAttachments` and `draftTags` settled. A field read from `request`
+ * alone is cleared by a post that leaves it out, or takes its default, as `kind`, `priority` and `deliver` do. One that
+ * falls back to `stored` is kept, and one the literal does not name is dropped. A patch goes through the same rules, with
+ * the request `patchRequest` makes. The capabilities then put their own fields in the form the inbox stores.
  *
  * `request` has passed `cardHeading` and `checkFields`, and holds the title, the agent and the pull requests they
  * returned. The one refusal left here is of a series. */
@@ -228,6 +229,7 @@ export function draftCard(request: NewCard, stored: Card | undefined, facts: Car
     text: request.text,
     recommendation: request.recommendation,
     body,
+    // An answer or a draft already names an option by its label, so the card keeps its options as they are.
     options: answered || stored?.closed?.draft ? withKeptOptionIds(request.options, stored) : withOptionIds(request.options),
     multiple: request.multiple,
     questions: request.questions,
@@ -293,7 +295,13 @@ export function patchRequest(stored: Card): NewCard {
   return rest;
 }
 
-/** The options of a card, each with an id. One without gets its id from its label. */
+/**
+ * Each option with an id, as a stored card always carries one. `card_post` documents an option as `{label, description,
+ * recommended}` and an agent may also post a plain label, so the inbox derives an id from the label when the post has
+ * none: the label in lowercase, each run of other characters as one dash, and a number when two options share a label.
+ * An id the agent gave stays as it is, and a derived id steps around every id the card already carries, so the ids
+ * are unique. A card that carries an answer or a draft gets none: its pick names a label.
+ */
 function withOptionIds(options: Option[] | undefined): Option[] | undefined {
   if (!Array.isArray(options)) return options;
   const taken = new Set<string>();
@@ -314,9 +322,9 @@ function withOptionIds(options: Option[] | undefined): Option[] | undefined {
  * derived here, and an option whose label a stored option had keeps that option's id, so a re-post that resends the
  * labels keeps the pick resolving.
  */
-function withKeptOptionIds(options: Option[] | undefined, stored: Card | undefined): Option[] | undefined {
-  if (!Array.isArray(options) || !stored?.options) return options;
-  const byLabel = new Map(stored.options.filter((o) => o && typeof o.id === 'string' && o.id).map((o) => [o.label, o.id!]));
+function withKeptOptionIds(options: Option[] | undefined, before: Card | undefined): Option[] | undefined {
+  if (!Array.isArray(options) || !before?.options) return options;
+  const byLabel = new Map(before.options.filter((o) => o && typeof o.id === 'string' && o.id).map((o) => [o.label, o.id!]));
   return options.map((o) => {
     if (!o || typeof o !== 'object' || (typeof o.id === 'string' && o.id)) return o;
     const id = byLabel.get(o.label);

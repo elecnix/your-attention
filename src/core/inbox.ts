@@ -6055,13 +6055,6 @@ function removePriorityTags(store: Storage): void {
   store.put('meta', 'priority-tag-removed', true);
 }
 
-/**
- * Each option with an id, as a stored card always carries one. `card_post` documents an option as `{label, description,
- * recommended}` and an agent may also post a plain label, so the inbox derives an id from the label when the post has
- * none: the label in lowercase, each run of other characters as one dash, and a number when two options share a label.
- * An id the agent gave stays as it is, and a derived id steps around every id the card already carries, so the ids
- * are unique. A card that carries an answer or a draft gets none: its pick names a label.
- */
 /** A cursor is where the next page starts in the matched list, encoded so a caller treats it as opaque. */
 function writeCursor(offset: number): string {
   return btoa(String(offset));

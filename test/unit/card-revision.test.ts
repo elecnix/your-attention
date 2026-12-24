@@ -6,7 +6,7 @@ import type { OtpKeyStore } from '../../src/core/otp.ts';
 import { GRANT_MAX_MS } from '../../src/core/secret-sources.ts';
 import { MemoryBlobs, MemoryStorage } from '../../src/core/storage.ts';
 import type { TypingClient } from '../../src/core/typing.ts';
-import { MAX_AGENT_CHARS, MAX_FROM_CHARS, MAX_TITLE_CHARS, type Card, type NewCard } from '../../src/core/types.ts';
+import { MAX_AGENT_CHARS, MAX_FROM_CHARS, MAX_PULL_REQUESTS, MAX_TITLE_CHARS, type Card, type NewCard } from '../../src/core/types.ts';
 import { agent, answered } from './fixture.ts';
 
 const NOW = 1_000;
@@ -27,7 +27,7 @@ const FULL: { [K in keyof Required<Card>]: Card[K] } = {
   origin: { harness: 'pi' }, series: 'report', from: 'the agent', tags: { k: 'v' }, tagFrom: { k: 'tool' }, pullRequests: { owner: 'o', repo: 'r', number: 1 },
   follows: 'c0', followedBy: 'c2', deliver: 'none', version: 3, createdAt: 100, updatedAt: 200, archivedAt: 300, pushed: true,
   closed: { kind: 'resolved', outcome: 'done', at: 250 }, replies: [{ text: 'x', at: 1, seenAt: null }],
-  reassignedFrom: [{ from: 's0', to: 's1', at: 50, why: 's0 retired' }], returnNotices: [{ at: 60, reason: 'r' }],
+  reassignedFrom: [{ from: 's8', to: 's0', at: 40, why: 's8 retired' }, { from: 's0', to: 's1', at: 50, why: 's0 retired' }], returnNotices: [{ at: 60, reason: 'r', readAt: 65 }, { at: 70, reason: 'again' }],
 };
 
 const OLD_VERSION = { version: 3, title: 'Old title', text: 'Old text', recommendation: 'Old recommendation', body: FULL.body, html: FULL.html, options: FULL.options, multiple: true, questions: FULL.questions, approvals: FULL.approvals, at: 200 };
@@ -110,6 +110,7 @@ describe('a rule a revision follows for one field', () => {
     assert.equal(one('status', {}, { status: '' }), '');
     assert.equal(one('series', {}, { series: 'digest' }), 'digest');
     assert.equal(one('follows', {}, { follows: 'c9' }), 'c9');
+    assert.equal(one('follows', {}, { follows: '' }), '');
     assert.equal(one('deliver', {}, { deliver: 'none' }), 'none');
   });
 
@@ -138,10 +139,10 @@ describe('a rule a revision follows for one field', () => {
   });
 
   it('gives an option an id, but on a card with an answer or a draft gives back only the ids it had', () => {
-    const options = [{ label: 'Yes' }, { label: 'No' }];
-    const stored = { options: [{ id: 'y1', label: 'Yes' }] };
-    const kept = [{ id: 'y1', label: 'Yes' }, { label: 'No' }];
-    assert.deepEqual(one('options', stored, { options }), [{ id: 'yes', label: 'Yes' }, { id: 'no', label: 'No' }]);
+    const options = [{ label: 'Yes' }, { label: 'No' }, { id: 'l2', label: 'Later' }, { id: '', label: 'Été' }];
+    const stored = { options: [{ id: 'y1', label: 'Yes' }, { id: 'l1', label: 'Later' }] };
+    const kept = [{ id: 'y1', label: 'Yes' }, { label: 'No' }, { id: 'l2', label: 'Later' }, { id: '', label: 'Été' }];
+    assert.deepEqual(one('options', stored, { options }), [{ id: 'yes', label: 'Yes' }, { id: 'no', label: 'No' }, { id: 'l2', label: 'Later' }, { id: 'été', label: 'Été' }]);
     assert.deepEqual(one('options', { ...stored, closed: { kind: 'dismissed', outcome: '', at: 250, draft: { values: {}, comment: '', at: 250 } } }, { options }), kept);
     const store = new MemoryStorage();
     store.put('cards', 'c1', { ...FULL, ...stored });
@@ -172,6 +173,7 @@ describe('a card posted for the first time', () => {
     const store = new MemoryStorage();
     const card = new Inbox(store, () => NOW, new MemoryBlobs()).postCard(self, { id: 'c1', agent: ' s1 ', title: ' q ' });
     for (const key of ['series', 'reassignedFrom', 'returnNotices']) assert.equal(key in card, false, key);
+    assert.equal('returnNotices' in revised({ returnNotices: [] }, repost()), false);
     assert.equal(JSON.stringify(store.get('cards', 'c1')), JSON.stringify({ id: 'c1', agent: 's1', token: '', kind: 'ask', title: 'q', priority: 'soon', pushed: true, deliver: 'stream', version: 1, createdAt: NOW, updatedAt: NOW, replies: [] }));
   });
 });
@@ -187,6 +189,30 @@ describe('the card the inbox makes of a post', () => {
   it('names who holds the one-time code keys only when its body asks for a code', () => {
     const otpKeys = { holder: 'this inbox' } as unknown as OtpKeyStore;
     assert.equal(new Inbox(new MemoryStorage(), () => NOW, new MemoryBlobs(), { otpKeys }).postCard(self, { id: 'c1', agent: 's1', title: 'q' }).otpHolder, undefined);
+  });
+});
+
+describe('a field a post gets wrong, whatever the inbox holds', () => {
+  const post = (input: Record<string, unknown>): Card => new Inbox(new MemoryStorage(), () => NOW, new MemoryBlobs()).postCard(agent, { agent: 's1', title: 'q', ...input });
+  const pull = { owner: 'o', repo: 'r', number: 1 };
+
+  it('is refused just past each limit, and taken at it', () => {
+    for (const rating of [1, 5]) assert.equal(post({ rating }).rating, rating);
+    for (const rating of [0, 6, 2.5]) assert.throws(() => post({ rating }), /rating must be 1 to 5/);
+    assert.equal(post({ secretMaxAge: 1 }).secretMaxAge, 1);
+    for (const secretMaxAge of [0, 1.5]) assert.throws(() => post({ secretMaxAge }), /secretMaxAge must be a whole number/);
+    assert.deepEqual(post({ pullRequests: Array(MAX_PULL_REQUESTS).fill(pull) }).pullRequests, Array(MAX_PULL_REQUESTS).fill(pull));
+    assert.throws(() => post({ pullRequests: Array(MAX_PULL_REQUESTS + 1).fill(pull) }), /pullRequests takes at most 20/);
+  });
+
+  it('is refused when a part of it has the wrong shape', () => {
+    assert.throws(() => post({ pullRequests: { ...pull, title: 't' } }), /takes only owner, repo and number, and names title/);
+    assert.throws(() => post({ questions: [{ question: 'Q?', text: 7 }] }), /question 1: text must be a string/);
+  });
+
+  it('counts an option as recommended for true alone, and passes over one that is no object', () => {
+    const options = [{ label: 'a', recommended: true }, { label: 'b', recommended: 'yes' }, null];
+    assert.equal(post({ options }).options?.length, 3);
   });
 });
 
