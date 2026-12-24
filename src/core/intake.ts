@@ -3,9 +3,9 @@
 // caller reads the stored card, the catalog and the tag rules, and stores the result itself. Each part is a call of its
 // own, because the inbox checks the drafted body between them, and a post with two faults hears of the first.
 import { ATTACHMENT_TYPES, statedAttachmentType } from './attachment-type.ts';
-import { attachmentName, checkAttachmentCount, cleanName, typeFromName } from './attachments.ts';
+import { attachmentName, checkAttachmentCount, cleanName, refAttachment, typeFromName } from './attachments.ts';
 import { InboxError } from './errors.ts';
-import { checkTagSide, keptTagFrom, mergeDefaultTags, ownTags, PRIORITY_TAG, priorityTagMessage } from './tags.ts';
+import { checkTagSide, keptTagFrom, mergeDefaultTags, PRIORITY_TAG, priorityTagMessage, tagObject } from './tags.ts';
 import type { Attachment, Card, CardVersion, NewAttachment, NewCard, Template } from './types.ts';
 import { distinctWidgets, expandWidgets, fill, type WidgetSource } from './widgets.ts';
 
@@ -67,12 +67,7 @@ export function draftAttachments(sent: NewCard['attachments'], stored: Attachmen
 
 function draftAttachment(f: NewAttachment, at: string, stored: Attachment[] | undefined, uploaded: ReadonlySet<string> | undefined): Attachment {
   if (!f || typeof f !== 'object') throw new InboxError(400, `${at}: must be an object with src`);
-  if (f.ref) {
-    const kept = stored?.find((a) => a.id !== undefined && a.id === f.ref?.id);
-    if (kept) return kept;
-    if (f.ref.id && uploaded?.has(f.ref.id)) return f.ref;
-    throw new InboxError(400, `${at}: ref must name a file this card already has`);
-  }
+  if (f.ref) return refAttachment(f.ref, at, stored, uploaded);
   const src = String(f.src ?? '');
   if (!/^https:\/\//.test(src)) throw new InboxError(400, `${at}: src must be an https URL, or a data: URL posted through postCardWithFiles`);
   // A stated type is what the person will see the file as, so it is one the page draws: a picture, or a PDF.
@@ -101,7 +96,7 @@ export interface TagRules {
  * says how soon it needs an answer. A patch, and a card outside the rules, keep the tags they send. Any revision keeps
  * the record of who set a tag for the keys the card still has. */
 export function draftTags(request: { kind: RequestKind; tags: NewCard['tags'] }, stored: Pick<Card, 'tagFrom'> | undefined, rules: TagRules | undefined): Pick<Card, 'tags' | 'tagFrom'> {
-  const tags = request.kind === 'patch' || !rules ? request.tags : underRules(ownTags(request.tags), rules);
+  const tags = request.kind === 'patch' || !rules ? request.tags : underRules(request.tags === undefined || request.tags === null ? undefined : tagObject(request.tags), rules);
   return { tags, tagFrom: keptTagFrom(stored?.tagFrom, tags) };
 }
 

@@ -22,10 +22,11 @@ export function checkTagSide(side: string, what: string, limit: number): void {
   if (side.length > limit) throw new InboxError(400, `${what} is ${side.length} characters, past this inbox's maxTagChars setting of ${limit}`);
 }
 
-/** A post's tags as the merge reads them. A value that is not an object of tags, such as an array or a string, counts as
- * no tags, so the card takes its agent's defaults alone. */
-export function ownTags(tags: unknown): Record<string, string> | undefined {
-  return tags && typeof tags === 'object' && !Array.isArray(tags) ? (tags as Record<string, string>) : undefined;
+/** The tags a write sends, as an object of keys and values. A post, a tag write and a default tag write all refuse
+ * anything else with one sentence. */
+export function tagObject(tags: unknown): Record<string, string> {
+  if (!tags || typeof tags !== 'object' || Array.isArray(tags)) throw new InboxError(400, 'tags must be an object of tag keys and values');
+  return tags as Record<string, string>;
 }
 
 /**

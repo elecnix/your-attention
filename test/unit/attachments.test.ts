@@ -6,7 +6,7 @@ import { namedAttachments, plannedAttachments, typeFromName } from '../../src/co
 import { Inbox, InboxError, MIN_FILE_CHARGE, type Caller } from '../../src/core/inbox.ts';
 import { MemoryBlobs, MemoryStorage } from '../../src/core/storage.ts';
 import type { NewAttachment, NewCard } from '../../src/core/types.ts';
-import { agent } from './fixture.ts';
+import { agent, httpInbox } from './fixture.ts';
 
 const other: Caller = { token: 'tb', role: 'agent' };
 const text = (words: string, name?: string): NewAttachment => ({ src: `data:text/plain;base64,${Buffer.from(words).toString('base64')}`, ...(name ? { name } : {}) });
@@ -88,6 +88,38 @@ describe('the attachments of a revision', () => {
   });
 });
 
+describe('a preview of a ref the post refuses', () => {
+  it('answers 400 in the words of the post, and names the attachment', async () => {
+    const { call, agentA } = await httpInbox();
+    for (const ref of [{}, { id: 'nope' }, { id: 'nope', name: 7 }, 'x', { name: 'a.png' }]) {
+      const card = { id: 'c1', agent: 's1', title: 'q', attachments: [{ src: 'https://example.com/a.png' }, { ref }] };
+      for (const [path, body] of [['/v1/preview', { card }], ['/v1/cards', card]] as const) {
+        const res = await call('POST', path, { token: agentA, body });
+        assert.equal(res.status, 400, `${path} ${JSON.stringify(ref)}`);
+        assert.equal(((await res.json()) as { error: string }).error, 'attachment 2: ref must name a file this card already has', path);
+      }
+    }
+  });
+
+  it('passes over the ref of a data: entry, as the post does', async () => {
+    const { call, agentA } = await httpInbox();
+    const card = { id: 'c1', agent: 's1', title: 'q', attachments: [{ ...text('one', 'one.txt'), ref: { id: 'gone', name: 'n.png', type: 'image/png' } }] };
+    const res = await call('POST', '/v1/preview', { token: agentA, body: { card } });
+    assert.equal(res.status, 200);
+    assert.deepEqual(((await res.json()) as { attachments: unknown }).attachments, [{ name: 'one.txt', type: 'text/plain' }]);
+    assert.equal((await call('POST', '/v1/cards', { token: agentA, body: card })).status, 201);
+  });
+
+  it('shows a ref to a file the card has as the card stores it', async () => {
+    const { call, post, agentA } = await httpInbox();
+    const posted = await post(agentA, { id: 'c1', title: 'q', attachments: [text('one', 'one.txt')] });
+    const card = { id: 'c1', agent: 's1', title: 'q', attachments: [{ ref: { id: posted.attachments![0]!.id, name: 'other.png' } }] };
+    const res = await call('POST', '/v1/preview', { token: agentA, body: { card } });
+    assert.equal(res.status, 200);
+    assert.deepEqual(((await res.json()) as { attachments: unknown }).attachments, [{ name: 'one.txt', type: 'text/plain' }]);
+  });
+});
+
 describe('the attachments a card would store, read before it is sent', () => {
   it('have the name and the type the inbox would give them, and leave out what it would refuse', () => {
     const ref = { id: 'c1.0.aa', name: 'kept.pdf', type: 'application/pdf' };
@@ -99,7 +131,7 @@ describe('the attachments a card would store, read before it is sent', () => {
       { src: 'https://example.com/asset', type: 'image/PNG' },
       { src: 'https://' },
       null as unknown as NewAttachment,
-    ]);
+    ], [ref]);
     assert.deepEqual(planned, [
       ref,
       { name: 'attachment-2', type: 'text/plain' },

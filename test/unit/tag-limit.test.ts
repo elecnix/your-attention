@@ -245,10 +245,12 @@ describe('the tag rules a post is held to', () => {
     for (const kind of ['system', 'ask'] as const) assert.deepEqual(inbox.postCard({ token: '', role: 'owner' }, { id: kind, agent: 'system', kind, title: 'q', deliver: 'none', tags }).tags, tags, kind);
   });
 
-  it('read tags that are not an object as none, so the card takes its agent\'s defaults', () => {
+  it('refuse tags that are not an object, and read null as none of the card\'s own', () => {
     const inbox = fresh();
     inbox.setDefaultTags(agent, { agent: 's1', tags: { repo: 'acme/api' } });
-    for (const tags of ['topic', ['topic'], 7, null]) assert.deepEqual(inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'q', tags: tags as unknown as Record<string, string> }).tags, { repo: 'acme/api' }, JSON.stringify(tags));
+    const post = (tags: unknown) => inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'q', tags: tags as Record<string, string> });
+    for (const tags of ['topic', ['topic'], 7]) assert.equal(refusal(() => post(tags)), 'tags must be an object of tag keys and values', JSON.stringify(tags));
+    assert.deepEqual(post(null).tags, { repo: 'acme/api' });
   });
 
   it('name the level a repost asks for, not the one the card had', () => {
