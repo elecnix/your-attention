@@ -22,8 +22,8 @@ export function checkTagSide(side: string, what: string, limit: number): void {
   if (side.length > limit) throw new InboxError(400, `${what} is ${side.length} characters, past this inbox's maxTagChars setting of ${limit}`);
 }
 
-/** A post's tags as the merge reads them: an object of values, or nothing. A client that sends anything else keeps the
- * tags it sent on the card, as it always did. */
+/** A post's tags as the merge reads them. A value that is not an object of tags, such as an array or a string, counts as
+ * no tags, so the card takes its agent's defaults alone. */
 export function ownTags(tags: unknown): Record<string, string> | undefined {
   return tags && typeof tags === 'object' && !Array.isArray(tags) ? (tags as Record<string, string>) : undefined;
 }
