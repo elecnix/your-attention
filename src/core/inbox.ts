@@ -6,7 +6,7 @@ import type { AnswerAccess, Capability, Decided, Machine } from './capabilities/
 import { CAPABILITIES, redacted } from './capabilities/index.ts';
 import { InboxError } from './errors.ts';
 import { DEFAULT_CARD_DELAYS, delaysFromReminders, delaysProblem, describeDelays, MAX_REMINDERS } from './require-card.ts';
-import { ATTACHMENT_PROBE_MS, ATTACHMENT_TYPES, statedAttachmentType, typeFromAddress } from './attachment-type.ts';
+import { ATTACHMENT_PROBE_MS, statedAttachmentType, typeFromAddress } from './attachment-type.ts';
 import { newSecret, pairingCode, randomId, sha256 } from './crypto.ts';
 import { parseSessionLink } from './session-link.ts';
 import { readShortCode, shortCode } from './sign-in.ts';
@@ -21,7 +21,8 @@ import { commandDifference, machineDifference, maskPassword, MAX_COMMAND_CHARS, 
 import { GRANT_MAX_MS, type AccessGrant, type SecretQuery, type SecretSources, type SourceInfo, type Candidate } from './secret-sources.ts';
 import { endReason, endSecret, initialCeiling, isGrantValue, MAX_RETENTION_MS, newSecretId, noteOpened, sameSealed, secretInfo, secretLive, TOMBSTONE_MS } from './secret-records.ts';
 import { MAX_DIAGRAMS, bodyProblemsMessage, checkDiagrams, diagramMessage, findDiagrams, requireChecked, type CheckedDiagrams, type DiagramCheck } from './diagrams.ts';
-import { draftBody, draftHistory, draftTags, type Catalog, type RequestKind } from './intake.ts';
+import { attachmentName, attachmentType, checkAttachmentCount, cleanName, namedAttachments, plannedAttachments, typeFromName } from './attachments.ts';
+import { draftAttachments, draftBody, draftHistory, draftTags, type Catalog, type RequestKind } from './intake.ts';
 import { checkTagSide, keptTagFrom, mergeDefaultTags, ownTags, PRIORITY_TAG, priorityTagMessage } from './tags.ts';
 import { BUILTIN_WIDGETS, placementMessage, placementsIn, respond, type WidgetSource } from './widgets.ts';
 import { WAITING_STATES, cardState, isWaiting, recipient } from './card-state.ts';
@@ -453,7 +454,6 @@ export const DEFAULT_GUIDANCE = [
   'Never ask for a secret, such as an API key, in a text field. Place the secret widget in the card body, `key = widget secret {"name": "API_KEY"}`, and card_post seals it for this session. For a secret a source on the person\'s computer already keeps, place `db = widget secret_access {"name": "DATABASE_URL", "query": {"name": "DATABASE_URL"}}`: card_post looks up its candidates, and the person grants one for a time. A line that places a widget belongs in body alone: the page draws text, the recommendation and a question\'s words as prose, so the inbox refuses a widget placed there rather than draw the line and no field.',
   'Search earlier answers before you post, and never ask the same thing twice.',
 ].join('\n');
-export const MAX_ATTACHMENTS = 10;
 /** The longest reason or advice an extension's verdict keeps. One triage reason may list the findings of several checks. */
 export const MAX_HOOK_TEXT = 4000;
 export const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
@@ -1207,8 +1207,7 @@ export class Inbox {
     // The pull requests the card is about, as the caller gives them: one object or an array. Stored as given, so a reader
     // sees which shape it has; a repost without the field leaves the card without one, as a repost of its text does.
     const pullRequests = input.pullRequests === undefined ? undefined : checkPullRequests(input.pullRequests);
-    const id = input.id ? String(input.id) : randomId(8);
-    if (!/^[\w.:-]{1,80}$/.test(id)) throw new InboxError(400, 'id must be 1 to 80 letters, digits, dots, colons, dashes or underscores');
+    const id = cardId(input);
 
     const kind = input.kind ?? 'ask';
     if (kind === 'system' && caller.token !== '') throw new InboxError(400, 'a system card from a client asks the inbox for something: send system.type subscribe or unsubscribe');
@@ -1220,7 +1219,7 @@ export class Inbox {
     const before = this.store.get<Card>('cards', id);
     if (kind === 'secret' && before?.kind !== 'secret') throw new InboxError(400, 'the secret card kind was removed. Place the secret widget in the card body instead: key = widget secret {"name": "API_KEY"}. The card_post tool fills its public key. A session that started before this change must restart to load that tool');
     const now = this.now();
-    if (before && before.token !== caller.token && caller.role !== 'owner') throw new InboxError(403, 'another client owns this card');
+    if (before) requireOwn(caller, before);
     // A card that changed hands belongs to the agent that holds it. A session that still posted under the old id, and
     // often under the same token, would otherwise write itself back as the card's agent and drop the record of the move.
     if (before?.reassignedFrom?.length && caller.role !== 'owner' && agent !== before.agent) {
@@ -1241,30 +1240,7 @@ export class Inbox {
     if (body !== undefined && secrets.length) this.checkCandidates(String(body), before?.body);
     const privileged = body === undefined ? [] : this.checkPrivileged(privilegedActions(String(body)), secrets);
     const otp = body === undefined ? [] : this.checkOtp(oneTimeCodes(String(body)), agent, [...secrets, ...privileged], caller);
-    let attachments = before?.attachments;
-    if (input.attachments !== undefined) {
-      if (!Array.isArray(input.attachments) || input.attachments.length > MAX_ATTACHMENTS) throw new InboxError(400, `a card takes at most ${MAX_ATTACHMENTS} attachments`);
-      attachments = input.attachments.map((f, i) => {
-        if (!f || typeof f !== 'object') throw new InboxError(400, `attachment ${index(i)}: must be an object with src`);
-        if (f.ref) {
-          // A reference names a file this inbox stored: one postCardWithFiles just stored, or one the card already has.
-          const kept = before?.attachments?.find((a) => a.id !== undefined && a.id === f.ref?.id);
-          if (kept) return kept;
-          if (f.ref.id && storedFiles?.has(f.ref.id)) return f.ref;
-          throw new InboxError(400, `attachment ${index(i)}: ref must name a file this card already has`);
-        }
-        const src = String(f.src ?? '');
-        if (!/^https:\/\//.test(src)) throw new InboxError(400, `attachment ${index(i)}: src must be an https URL, or a data: URL posted through postCardWithFiles`);
-        // A stated type is what the person will see the file as, so it is one the page draws: a picture, or a PDF.
-        const stated = f.type === undefined ? undefined : statedAttachmentType(f.type);
-        if (f.type !== undefined && !stated) throw new InboxError(400, `attachment ${index(i)}: type must be ${[...ATTACHMENT_TYPES].join(', ')}, and the name or the address decides any other type`);
-        let last: string;
-        try { last = attachmentName(src); } catch { throw new InboxError(400, `attachment ${index(i)}: src is not a valid URL`); }
-        const name = cleanName(f.name) || last;
-        // A type the agent stated wins over the name, and a name with a known extension decides any other type.
-        return { url: src, name, type: stated ?? typeFromName(name), alt: f.alt ? String(f.alt).slice(0, 300) : undefined };
-      });
-    }
+    const attachments = draftAttachments(input.attachments, before?.attachments, storedFiles);
     // The page drops what it cannot read of a body without a word, so the agent hears it here. An Image names an
     // attachment, so the check reads the attachments the card will hold.
     const bodyProblems = body === undefined || !this.checkBody || this.clientChecks ? [] : this.checkBody(String(body), namedAttachments(attachments ?? []));
@@ -1292,7 +1268,7 @@ export class Inbox {
       otp: otp.length ? otp : undefined,
       otpHolder: otp.length ? this.otpKeys?.holder : undefined,
       html: input.html,
-      attachments: attachments?.length ? attachments : undefined,
+      attachments,
       template,
       widgets,
       responses,
@@ -2234,12 +2210,11 @@ export class Inbox {
     const checked = await this.checkCard(input);
     const files = input.attachments;
     if (!Array.isArray(files)) return this.postCard(caller, input, undefined, checked, prepared, { client: true });
-    if (files.length > MAX_ATTACHMENTS) throw new InboxError(400, `a card takes at most ${MAX_ATTACHMENTS} attachments`);
-    const id = input.id ? String(input.id) : randomId(8);
+    checkAttachmentCount(files);
     // Check the id before it goes into a blob key.
-    if (!/^[\w.:-]{1,80}$/.test(id)) throw new InboxError(400, 'id must be 1 to 80 letters, digits, dots, colons, dashes or underscores');
+    const id = cardId(input);
     const before = this.store.get<Card>('cards', id);
-    if (before && before.token !== caller.token && caller.role !== 'owner') throw new InboxError(403, 'another client owns this card');
+    if (before) requireOwn(caller, before);
     if (files.some((f) => !f || typeof f !== 'object')) throw new InboxError(400, 'each attachment must be an object with src');
     // An attachment given by address whose name says no type takes one from the address, or keeps the one the card
     // already had for that address, before the card commits. A post of addresses alone stops here, with the types it
@@ -3212,7 +3187,7 @@ export class Inbox {
 
   private owned(caller: Caller, id: string): Card {
     const card = this.getCard(id);
-    if (caller.role !== 'owner' && card.token !== caller.token) throw new InboxError(403, 'another client owns this card');
+    requireOwn(caller, card);
     return card;
   }
 
@@ -3309,7 +3284,7 @@ export class Inbox {
   /** A successor agent takes over a card, and with it any answer not yet delivered. */
   claim(caller: Caller, id: string, agent: string): Card {
     const card = this.getCard(id);
-    if (caller.role !== 'owner' && card.token !== caller.token) throw new InboxError(403, 'another client owns this card');
+    requireOwn(caller, card);
     const token = caller.role === 'owner' ? this.credentialFor(card, String(agent)) : caller.token;
     // A guidance card stays the inbox's system card: the successor takes over as the agent that proposed the text. Any
     // other card gets the hour that an agent which never connected has before its card reads orphaned, as a reassignment
@@ -6092,15 +6067,21 @@ export class Inbox {
   }
 }
 
-const TYPES_BY_EXTENSION: Record<string, string> = {
-  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', pdf: 'application/pdf',
-  md: 'text/markdown', markdown: 'text/markdown', txt: 'text/plain', log: 'text/plain', csv: 'text/csv', json: 'application/json',
-  html: 'text/html', htm: 'text/html',
-};
-
 /** At most as many ids as a card's text links with [[card-id]]. */
 const MAX_LOOKUP = 20;
 const index = (i: number): number => i + 1;
+
+/** The id a post gives its card, or a new one. */
+function cardId(input: NewCard): string {
+  const id = input.id ? String(input.id) : randomId(8);
+  if (!/^[\w.:-]{1,80}$/.test(id)) throw new InboxError(400, 'id must be 1 to 80 letters, digits, dots, colons, dashes or underscores');
+  return id;
+}
+
+/** Only the client that posted a card, or the owner, may change it. */
+function requireOwn(caller: Caller, card: Card): void {
+  if (caller.role !== 'owner' && card.token !== caller.token) throw new InboxError(403, 'another client owns this card');
+}
 
 /**
  * Before cards had `dialog`, the Claude Code AskUserQuestion hook was the only poster of `questions`, and the channel and
@@ -6573,10 +6554,6 @@ export function connectionOrigin(origin: unknown): PresenceOrigin | undefined {
   return Object.keys(out).length ? out : undefined;
 }
 
-function cleanName(name: unknown): string {
-  return name ? String(name).replace(/[\\/\x00-\x1f]/g, '_').slice(0, 120) : '';
-}
-
 function decodeDataUrl(i: number, f: NewAttachment): { type: string; bytes: Uint8Array<ArrayBuffer> } {
   const m = /^data:([\w.+-]+\/[\w.+-]+)(?:;[\w=.+-]+)*;base64,([A-Za-z0-9+/=\s]+)$/.exec(String(f.src));
   if (!m) throw new InboxError(400, `attachment ${i + 1}: src must be an https URL or a base64 data: URL`);
@@ -6590,43 +6567,6 @@ function decodeDataUrl(i: number, f: NewAttachment): { type: string; bytes: Uint
   const bytes = new Uint8Array(raw.length);
   for (let k = 0; k < raw.length; k++) bytes[k] = raw.charCodeAt(k);
   return { type: (m[1] ?? '').toLowerCase(), bytes };
-}
-
-/** The name a URL attachment takes from its address when the agent gave none: the last segment of its path, decoded,
- * or `file`. A segment the inbox cannot decode throws, and the post is refused. */
-export function attachmentName(src: string): string {
-  return decodeURIComponent(new URL(src).pathname.split('/').pop() || 'file');
-}
-
-/** The attachments a post would store, by name and type, as far as the card alone says: a client reads them before it
- * sends the card, and the inbox asks an address nothing, so an address with no type or extension reads as no picture. */
-function plannedAttachments(files: NewAttachment[]): { name: string; type: string }[] {
-  return files.flatMap((f, i) => {
-    if (!f || typeof f !== 'object') return [];
-    if (f.ref) return [f.ref];
-    const src = String(f.src ?? '');
-    let name = cleanName(f.name);
-    if (!name) {
-      try { name = /^data:/.test(src) ? `attachment-${i + 1}` : attachmentName(src); } catch { return []; }
-    }
-    return [{ name, type: statedAttachmentType(f.type) ?? (/^data:([\w.+-]+\/[\w.+-]+)/.exec(src)?.[1]?.toLowerCase() ?? typeFromName(name)) }];
-  });
-}
-
-/** Each attachment of a card by name and type, which a body's Image check reads: a name a picture holds draws there, and a
- * name another attachment holds is refused in its own words. */
-export function namedAttachments(files: { name: string; type?: string }[]): { name: string; type: string }[] {
-  return files.map((f) => ({ name: f.name, type: attachmentType(f) }));
-}
-
-/** The type of a file by its extension, or application/octet-stream for an extension the inbox does not know. */
-export function typeFromName(name: string): string {
-  return TYPES_BY_EXTENSION[name.split('.').pop()?.toLowerCase() ?? ''] ?? 'application/octet-stream';
-}
-
-/** A file's type, or the type its name gives when an agent sent it as application/octet-stream. */
-export function attachmentType(file: { name: string; type?: string }): string {
-  return !file.type || file.type === 'application/octet-stream' ? typeFromName(file.name) : file.type;
 }
 
 /** A webhook address the inbox calls: https only, as for the owner's webhooks. */

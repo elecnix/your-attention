@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { InboxError } from '../../src/core/errors.ts';
-import { draftBody, draftHistory, draftTags, type BodyContent, type Catalog, type TagRules } from '../../src/core/intake.ts';
-import type { Card } from '../../src/core/types.ts';
+import { draftAttachments, draftBody, draftHistory, draftTags, type BodyContent, type Catalog, type TagRules } from '../../src/core/intake.ts';
+import type { Attachment, Card, NewAttachment } from '../../src/core/types.ts';
 
 const WIDGETS: Record<string, { source: string; response?: string }> = {
   note: { source: 'root = TextContent({{text}})', response: 'Read: {{text}}' },
@@ -144,5 +144,54 @@ describe('the history of a card', () => {
     const next = draftHistory({ ...card, version: 21, history });
     assert.deepEqual(next?.map((v) => v.version), Array.from({ length: 20 }, (_, i) => i + 2));
     assert.equal(history.length, 20);
+  });
+});
+
+describe('the attachments of a card an agent sends', () => {
+  const file: Attachment = { id: 'c1.0.aa', name: 'one.txt', type: 'text/plain', size: 3 };
+  const linked: Attachment = { url: 'https://example.com/a.png', name: 'a.png', type: 'image/png' };
+  const ref = (id?: string): NewAttachment => ({ src: '', ref: { ...(id === undefined ? {} : { id }), name: 'n', type: 't' } });
+  const refusal = (sent: unknown, message: RegExp) => assert.throws(() => draftAttachments(sent as NewAttachment[], [file, linked], new Set(['c1.1.bb'])), (e: InboxError) => e.status === 400 && message.test(e.message));
+
+  it('are the stored ones when the request names none, and none after an empty list', () => {
+    assert.deepEqual(draftAttachments(undefined, [file], undefined), [file]);
+    assert.equal(draftAttachments(undefined, undefined, undefined), undefined);
+    assert.equal(draftAttachments(undefined, [], undefined), undefined);
+    assert.equal(draftAttachments([], [file], undefined), undefined);
+  });
+
+  it('are at most ten, in a list', () => {
+    const ten = Array.from({ length: 10 }, () => ({ src: 'https://example.com/a.png' }));
+    assert.equal(draftAttachments(ten, undefined, undefined)?.length, 10);
+    for (const bad of [[...ten, ...ten.slice(0, 1)], null, { src: 'https://example.com/a.png' }]) refusal(bad, /^a card takes at most 10 attachments$/);
+  });
+
+  it('take a ref to a file the card has as the card stores it, and to a file this post stored as given', () => {
+    const uploaded = ref('c1.1.bb');
+    assert.deepEqual(draftAttachments([ref(file.id), uploaded], [file], new Set(['c1.1.bb'])), [file, uploaded.ref]);
+  });
+
+  it('refuse a ref to any other file, one without an id among them', () => {
+    for (const other of [ref('c2.0.cc'), ref(''), ref()]) refusal([other], /^attachment 1: ref must name a file this card already has$/);
+  });
+
+  it('take an https address, named by the agent or by the address, and typed by the agent or by the name', () => {
+    assert.deepEqual(draftAttachments([
+      { src: 'https://example.com/a%20b.png', alt: 'y'.repeat(301) },
+      { src: 'https://example.com/a', name: 'x/y.md' },
+      { src: 'https://example.com/b.md', type: 'image/PNG' },
+    ], [linked], undefined), [
+      { url: 'https://example.com/a%20b.png', name: 'a b.png', type: 'image/png', alt: 'y'.repeat(300) },
+      { url: 'https://example.com/a', name: 'x_y.md', type: 'text/markdown', alt: undefined },
+      { url: 'https://example.com/b.md', name: 'b.md', type: 'image/png', alt: undefined },
+    ]);
+  });
+
+  it('refuse an entry that is no object, an address that is not https, a type and an address it cannot read, in that order', () => {
+    const good = { src: 'https://example.com/a.png' };
+    refusal([good, null], /^attachment 2: must be an object with src$/);
+    refusal([{ src: 'http://', type: 'text/html' }], /^attachment 1: src must be an https URL, or a data: URL posted through postCardWithFiles$/);
+    refusal([{ src: 'https://', type: 'text/html' }], /^attachment 1: type must be image\/png, image\/jpeg, image\/gif, image\/webp, application\/pdf, and the name/);
+    refusal([{ src: 'https://', name: 'a.png' }], /^attachment 1: src is not a valid URL$/);
   });
 });
