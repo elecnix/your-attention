@@ -29,9 +29,10 @@ describe('the plugin runner on the pinned-package path', { skip: process.platfor
   let released: boolean;
 
   const file = (name: string): string => path.join(dir, name);
-  /** The fake npx and the child it starts, once both have written their pid. */
+  /** The fake npx and the child it starts, once both have written their pid.
+   *  An empty file reads as 0, which `kill` takes as this test's own group. */
   const started = (): number[] => {
-    try { return fs.readFileSync(file('pids'), 'utf8').trim().split('\n').map(Number); } catch { return []; }
+    try { return fs.readFileSync(file('pids'), 'utf8').trim().split('\n').map(Number).filter((n) => n > 0); } catch { return []; }
   };
 
   beforeEach(() => {
