@@ -276,7 +276,9 @@ export const hasCommentField = (card) => new RegExp(`^(${COMMENT_STATEMENTS.join
 function MarkdownFormControl(args) {
   const before = React.useContext(BeforeComment);
   const control = PlainFormControl({ ...args, props: { ...args.props, label: h(React.Fragment, null, renderInline(h, args.props.label)) } });
-  return before && COMMENT_STATEMENTS.includes(args.statementId) ? h(React.Fragment, null, before, control) : control;
+  // The comment control keeps its place in the tree whether or not something stands before it, so a notice that appears
+  // while the person types does not remount the field and take its focus.
+  return COMMENT_STATEMENTS.includes(args.statementId) ? h(React.Fragment, null, before, control) : control;
 }
 // The option a card recommends shows a Recommended tag, and the card's recommendation, below its description.
 // CardView gives the recommended option values by field name: the `choice` field the page builds from the options, with
@@ -484,7 +486,9 @@ export function CardView({ draftKey, card, onAction, recommendationText, beforeC
 }
 
 function CardBody({ draftKey, response, broken, onAction }) {
-  const [initialState] = React.useState(() => store.get(draftKey) || undefined);
+  // A revision moves the draft key to the new version. The person's form at an earlier version is still theirs, so a
+  // page that opens the card after the revision, or after a reload, starts from the newest one.
+  const [initialState] = React.useState(() => store.get(draftKey) || earlierDraft(draftKey) || undefined);
   const actionRef = React.useRef(onAction);
   actionRef.current = onAction;
   // A button sends only its own form's state. A card can hold several forms, so the answer takes all of them.
@@ -573,6 +577,17 @@ function useDrafts() {
   const [, redraw] = React.useState(0);
   React.useEffect(() => { const f = () => redraw((n) => n + 1); draftWatchers.add(f); return () => { draftWatchers.delete(f); }; }, []);
 }
+/** The newest form draft of the card that `draftKey` names, from a version before that key's. */
+function earlierDraft(draftKey) {
+  // A view that keeps no draft, or keeps it under another name, has no earlier version to read.
+  const m = /^draft:(.+):(\d+)$/.exec(draftKey || '');
+  if (!m) return null;
+  const id = m[1];
+  const version = Number(m[2]);
+  const versions = draftKeys(id).map((k) => Number(k.slice(`draft:${id}:`.length))).filter((v) => Number.isInteger(v) && v < version);
+  return versions.length ? store.get(`draft:${id}:${Math.max(...versions)}`) : null;
+}
+
 const draftKeys = (id) => {
   try { return Object.keys(localStorage).filter((k) => k.startsWith(`draft:${id}:`)); } catch { return []; }
 };
@@ -1875,7 +1890,7 @@ export function Approvals({ card, answer, picks, edits, onToggle, onEdit }) {
 }
 
 // A card with the agent's own HTML. It shows only when the owner allows HTML cards, or asks to see this one.
-export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, onForward, onHandOver, onOpenError, answerStays, beforeComment = null }) {
+export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, onForward, onHandOver, onOpenError, answerStays, beforeComment = null, onBegin }) {
   const ref = React.useRef(null);
   // The comment draft belongs to the card, not its version, so a revision keeps what the person typed.
   const draftKey = `draft:${card.id}:comment`;
@@ -1896,10 +1911,14 @@ export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, onForward
   const { halted, away, showAgain } = useFrameFocus({ frameRef: ref, card, drawn: fontStyle !== null && (always || once === card.id), lastGesture: () => pageGestureAt, activationMs: ACTIVATION_MS, onReturn: () => setRefused(true) });
   // The form as the card last reported it, for a frame the page put away and for the one that follows it.
   const form = React.useRef(null);
+  const formAtLoad = React.useRef(undefined);
+  const beginRef = React.useRef(onBegin);
+  beginRef.current = onBegin;
   // Whether the frame on the page has loaded and holds that form, so it can answer for it.
   const ready = React.useRef(false);
   // A revision that leaves the HTML alone loads no new frame, so the form stays the one on screen.
-  React.useLayoutEffect(() => { form.current = null; ready.current = false; }, [card.id, card.html]);
+  // A new page sets the baseline again, so a field it fills by itself never counts as the person's.
+  React.useLayoutEffect(() => { form.current = null; ready.current = false; formAtLoad.current = undefined; }, [card.id, card.html]);
   React.useLayoutEffect(() => { if (halted || away) ready.current = false; }, [halted, away]);
   React.useEffect(() => setAlways(allowed), [allowed]);
   React.useEffect(() => {
@@ -1922,7 +1941,15 @@ export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, onForward
       if (!ref.current || e.source !== ref.current.contentWindow || !e.data) return;
       if (e.data.yourAttention === 'height') { const px = Number(e.data.height); if (px > 0) setHeight(Math.min(px, MAX_FRAME_HEIGHT)); return; }
       const values = typeof e.data.values === 'object' && e.data.values ? e.data.values : {};
-      if (e.data.yourAttention === 'form') { form.current = values; return; }
+      if (e.data.yourAttention === 'form') {
+        // The frame reports its fields once when it loads. A later report that differs means the person began to answer
+        // in the card's own page, which the page cannot see from outside the frame.
+        const said = JSON.stringify(values);
+        if (formAtLoad.current === undefined) formAtLoad.current = said;
+        else if (said !== formAtLoad.current) beginRef.current?.();
+        form.current = values;
+        return;
+      }
       if (e.data.yourAttention === 'session') {
         const href = e.data.href;
         if (typeof href === 'string' && SESSION_LINK.test(href)) gestured('a session link').then((ok) => { if (ok) openSessionLink(href, ref.current, card.id, onOpenError); });

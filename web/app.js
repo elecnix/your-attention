@@ -20,7 +20,7 @@ import { IS_MAC, bindCardStepKeys, bindSkipKey, inField } from './shortcuts.js';
 import { Anchors, clearRemarks, readRemarks } from './remarks.js';
 import { settingsWrites } from './settings-writes.js';
 import { answerOpen } from './otp-device.js';
-import { isFilled, offersForward, offersHandOver } from './answers.js';
+import { clock, isFilled, offersForward, offersHandOver } from './answers.js';
 import { SaveAddress, SealedInbox, SealedMark, openLocked, pairingKey, reopenIfLocked, settleKey } from './sealed-inbox.js';
 
 const { React, createRoot } = window.__OpenUI;
@@ -51,6 +51,20 @@ export function App() {
   // They live in the device store, so an idle reload of the page for new code keeps them, as it keeps a comment draft.
   // How many times the person discarded the draft of a closed card, by card, so its form draws empty again.
   const [discarded, setDiscarded] = React.useState({});
+  // The version of each card at which the person began to answer it, by typing in it, picking an option or picking an approval. A revision
+  // after that tells them above Send, until they send or dismiss the notice, which moves the mark to the version on show.
+  // A ref, because a render in the middle of a keystroke would disturb the field: the revision that shows the notice
+  // renders the page anyway. The marks live in storage beside the drafts, so a reload for new page code, which brings
+  // the draft back, brings the notice back with it.
+  const begunAt = React.useRef((() => { try { return JSON.parse(store.get('begunAt') || '{}'); } catch { return {}; } })());
+  const [, setDismissals] = React.useState(0);
+  const markBegun = (id, version) => {
+    const { [id]: _old, ...rest } = begunAt.current;
+    begunAt.current = version === undefined ? rest : { ...rest, [id]: version };
+    store.set('begunAt', JSON.stringify(begunAt.current));
+  };
+  const begin = (c) => { if (begunAt.current[c.id] === undefined) markBegun(c.id, c.version); };
+  const dismissRevised = (c) => { markBegun(c.id, c.version); setDismissals((n) => n + 1); };
   // The secrets the person unchecked on the card on screen, by card id: each goes with that card's answer as
   // `revokeSecrets`, and never on its own. The marks belong to one card, so opening another drops them.
   const [secretMarks, setSecretMarks] = React.useState({});
@@ -926,11 +940,11 @@ export function App() {
     answered(c.id);
   };
   const picksOf = (c) => approvalPicks[`${c.id}:${c.version}`] || {};
-  const toggleApproval = (c, i, on) => setApprovalPicks((all) => {
+  const toggleApproval = (c, i, on) => { begin(c); setApprovalPicks((all) => {
     const next = { ...all, [`${c.id}:${c.version}`]: { ...(all[`${c.id}:${c.version}`] || {}), [i]: on } };
     store.set('approvalPicks', JSON.stringify(next));
     return next;
-  });
+  }); };
   const changeEdits = (change) => setApprovalEdits((all) => {
     const next = change(all);
     store.set('approvalEdits', next);
@@ -942,10 +956,10 @@ export function App() {
     if (!text.trim()) toggleApproval(c, i, false);
   };
   // Once the inbox has the answer, or the person let the card go, the edits leave this device. One that was not typed stays.
-  const forgetEdits = (id, answer) => changeEdits(({ [id]: edits, ...rest }) => {
+  const forgetEdits = (id, answer) => { if (begunAt.current[id] !== undefined) markBegun(id, undefined); return changeEdits(({ [id]: edits, ...rest }) => {
     const kept = Object.entries(edits || {}).filter(([i]) => answer?.approvalResults?.[i]?.error);
     return kept.length ? { ...rest, [id]: Object.fromEntries(kept) } : rest;
-  });
+  }); };
 
   // A secret the agent holds ends on a click, from a card already answered. The inbox records the end, and the agent's
   // stream tells the session, which finds the variable empty at its next command.
@@ -1253,9 +1267,16 @@ export function App() {
     const approvals = current.approvals && current.approvals.length > 0 && !(current.closed && (!a || a.late))
       ? h(Approvals, { card: current, answer: a, picks: picksOf(current), edits: approvalEdits[current.id], onToggle: (i, on) => toggleApproval(current, i, on), onEdit: (i, pane, text) => editApproval(current, i, pane, text) })
       : null;
+    // A revision of a card the person began to answer: the words above Send may not be the ones they began on.
+    const revised = !a && begunAt.current[current.id] !== undefined && current.version > begunAt.current[current.id]
+      ? h('div', { className: 'note warn revised-note', role: 'status' },
+        h('span', null, `The agent revised this card at ${clock(current.updatedAt)}. Read it again${current.approvals && current.approvals.length && !Object.values(picksOf(current)).some(Boolean) ? ': your approvals are off.' : ' before you send.'}`),
+        h('button', { type: 'button', onClick: () => dismissRevised(current) }, 'Dismiss'))
+      : null;
+    const beforeSend = revised || approvals ? h(React.Fragment, null, revised, approvals) : null;
     // A form with no comment field, and a card that takes no answer, show them where the form is or would be.
     const inForm = !current.archivedAt && !(current.broadcast && !current.closed) && (current.html !== undefined || hasCommentField(current));
-    const card = h('div', { className: 'focus-card', 'data-card': current.id, ref: (el) => {
+    const card = h('div', { className: 'focus-card', 'data-card': current.id, onInputCapture: () => begin(current), onClickCapture: (e) => { if (e.target instanceof Element && e.target.closest('[role="radio"], [role="checkbox"]')) begin(current); }, ref: (el) => {
       cardBoxRef.current = el;
       if (!el || scrollToRef.current !== current.id) return;
       scrollToRef.current = null;
@@ -1320,12 +1341,12 @@ export function App() {
       // The remarks on the card's text, each under the words it quotes, so the person sees what the answer will carry before
       // the form that sends it. The icon they add one with is drawn over the selection itself.
       h(Anchors, { key: `anchors:${current.id}`, card: current, boxRef: cardBoxRef, sent: a ? a.comments : undefined, resetAt: a ? a.savedAt : 0, enabled: !current.archivedAt && !current.broadcast && current.closed?.kind !== 'dismissed' }),
-      !inForm && approvals,
+      !inForm && beforeSend,
       current.archivedAt ? null
         : current.broadcast && !current.closed
         ? h(BroadcastForm, { key: current.id, card: current, cards: state.cards, presence: state.presence, guidance: state.guidance, onDone: skip, onSkip: skip, onDismiss: (comment) => dismiss(current, {}, comment) })
         : current.html !== undefined
-        ? h(HtmlCard, { key: current.id, card: current, onOpenError: openFailed(current.id), beforeComment: approvals, onSkip: skip, answerStays: () => answerStays(current),
+        ? h(HtmlCard, { key: current.id, card: current, onOpenError: openFailed(current.id), beforeComment: beforeSend, onBegin: () => begin(current), onSkip: skip, answerStays: () => answerStays(current),
           onForward: offersForward(current) ? (values, comment) => passOn(current, 'forward', values, comment) : undefined,
           onHandOver: offersHandOver(current) ? (values, comment) => passOn(current, 'hand-over', values, comment) : undefined, allowed: !!(state.settings && state.settings.allowHtml), onAnswer: async (values, comment, { fromFrame = false } = {}) => {
           const images = pastedImages.payload(current.id);
@@ -1344,7 +1365,7 @@ export function App() {
           clearRemarks(current.id);
           return true;
         }, onDismiss: (values, comment) => dismiss(current, values, comment) })
-        : h(CardProse.Provider, { value: proseText }, h(CardView, { key: `${current.id}:${a ? a.savedAt : 0}:${discarded[current.id] || 0}`, draftKey, card: current, recommendationText, beforeComment: approvals, answerStays: () => answerStays(current), onAction: (ev) => onAction(current, ev) })),
+        : h(CardProse.Provider, { value: proseText }, h(CardView, { key: `${current.id}:${a ? a.savedAt : 0}:${discarded[current.id] || 0}`, draftKey, card: current, recommendationText, beforeComment: beforeSend, answerStays: () => answerStays(current), onAction: (ev) => onAction(current, ev) })),
       // The secrets this agent holds, after the form that answers the card and before its receipt: an unchecked one is
       // taken back with that answer.
       !a && !current.archivedAt && h(SecretHoldings, { secrets: heldSecrets, cards: state.cards, marks: revokeSecrets, onMark: (id, on) => markSecret(current.id, id, on) }),

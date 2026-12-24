@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import type { Answer } from '../../src/core/types.ts';
 import { sending } from '../unit/typing-fixture.ts';
 import { startInbox, type TestInbox } from './inbox.ts';
 
@@ -137,4 +138,29 @@ test('a counter shows near the limit, and an edit past it is refused with the te
   await expect(page.getByRole('alert')).toContainText('approval 1: text must be at most 1,000 characters');
   await expect(field).toHaveValue('x'.repeat(1001));
   expect(sent).toEqual([]);
+});
+
+test('after a patch of the pull requests, the page offers the approval again with its toggle off, and approving it types nothing again', async ({ page }) => {
+  sent.length = 0;
+  const sentence = 'Yes, push the tag v1.4.0.';
+  await inbox.agent.post({ id: 'pr-patch', agent: 's-pr-patch', title: 'Push v1.4.0?', priority: 'now', approvals: [{ pane: 'w6P:p2', text: sentence }] });
+  await inbox.openCard(page, 'Push v1.4.0?');
+  const row = page.locator('.approval');
+  await row.getByRole('button', { name: 'Approve' }).click();
+  await page.getByRole('button', { name: 'Send answer' }).click();
+  await expect.poll(() => sent).toEqual([['w6P:p2', sentence]]);
+  await inbox.agent.patch('pr-patch', [], undefined, { owner: 'elecnix', repo: 'your-attention', number: 1 });
+  await expect.poll(async () => (await inbox.state()).cards.find((c) => c.id === 'pr-patch')?.version).toBe(2);
+  // The person's toggles go by card and version, so the page offers version 2 with its toggle off and its answer
+  // marked as one to version 1. Approving and sending again keeps the result as typed, and types nothing.
+  await page.locator('.q', { hasText: 'Push v1.4.0?' }).click();
+  await expect(page.locator('.focus-card')).toContainText('(to version 1, before the agent revised the card to version 2)');
+  await expect(row.getByRole('button', { name: 'Approve' })).toHaveAttribute('aria-pressed', 'false');
+  await row.getByRole('button', { name: 'Approve' }).click();
+  await page.getByRole('button', { name: 'Send answer' }).click();
+  const stored = async () => (await inbox.state()).answers['pr-patch'] as unknown as Answer | undefined;
+  await expect.poll(async () => (await stored())?.version).toBe(2);
+  // The inbox stores the answer before it settles the approval, so the result is read until it settles.
+  await expect.poll(async () => { const result = (await stored())?.approvalResults?.[0]; return result && 'sentAt' in result ? result.version : undefined; }).toBe(2);
+  expect(sent).toEqual([['w6P:p2', sentence]]);
 });

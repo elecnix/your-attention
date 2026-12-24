@@ -1007,7 +1007,7 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
         case 'patch':
           // pullRequests is its own parameter, beside the text edits: null or an empty array clears it, and leaving it out
           // keeps the card's.
-          return json(withWarning(publicCard(await inbox.patchCardChecked(me, b, body['edits'] as { old: string; new: string }[], body['field'] as string | undefined, body['pullRequests'] as PullRequest | PullRequest[] | null | undefined))));
+          return json(withWarning(publicCard(await inbox.patchCardChecked(me, b, body['edits'] as { old: string; new: string }[], body['field'] as string | undefined, body['pullRequests'] as PullRequest | PullRequest[] | null | undefined, typeof body['agent'] === 'string' ? body['agent'] : undefined))));
         case 'status':
           return json(publicCard(inbox.setStatus(me, b, String(body['status'] ?? ''))));
         case 'triage-feedback':
