@@ -2,9 +2,8 @@
 // R2 and KV locally. A restart of `wrangler dev` on the same storage builds an object that has forgotten the key, which
 // is how the suite gets a sealed inbox that is locked, without waiting for the object to hibernate.
 import assert from 'node:assert/strict';
-import { spawn, spawnSync, type ChildProcess, type SpawnOptions } from 'node:child_process';
+import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import fs from 'node:fs';
-import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -13,46 +12,26 @@ import { Client } from '../../src/client.ts';
 import { newPinKey } from '../../src/core/pin.ts';
 import { InboxOpener, KeyMissing, pairWithInbox } from '../../src/inbox-key.ts';
 import { InboxApi } from '../../src/tui/api.ts';
+import { ROOT, seedInvite, startHosted } from './wrangler-dev.ts';
 
-const ROOT = path.resolve(import.meta.dirname, '..', '..');
-const WRANGLER = path.join(ROOT, 'node_modules', '.bin', process.platform === 'win32' ? 'wrangler.cmd' : 'wrangler');
 const CLI = ['--disable-warning=ExperimentalWarning', path.join(ROOT, 'src/cli.ts')];
 const persist = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-sealed-clients-'));
-const env = { ...process.env, WRANGLER_SEND_METRICS: 'false', CI: '1' };
-const shell = process.platform === 'win32';
-let dev: ChildProcess | undefined;
-let port = 0;
+let dev: Awaited<ReturnType<typeof startHosted>> | undefined;
 let base = '';
-let devOut = '';
+let url = '';
 
-const freePort = (): Promise<number> => new Promise((r) => {
-  const s = net.createServer().listen(0, '127.0.0.1', () => { const p = (s.address() as net.AddressInfo).port; s.close(() => r(p)); });
-});
-
-/** Starts `wrangler dev` on the storage the suite already has, and waits for it to answer. */
+/** Starts `wrangler dev` on the storage the suite already has, and waits for it to answer. Each start listens on a port
+ * of its own, so the inbox keeps its path and takes the new address. */
 async function up(): Promise<void> {
-  devOut = '';
-  dev = spawn(WRANGLER, ['dev', '--local', '--ip', '127.0.0.1', '--port', String(port), '--var', 'MODE:hosted', '--var', 'INBOX_ID_SECRET:test-address-key', '--persist-to', persist, '--show-interactive-dev-session=false'], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'], shell });
-  dev.stdout?.on('data', (d) => { devOut += String(d); });
-  dev.stderr?.on('data', (d) => { devOut += String(d); });
-  const end = Date.now() + 90_000;
-  for (;;) {
-    if (/Ready on/.test(devOut)) return;
-    if (Date.now() > end || dev.exitCode !== null) throw new Error(`wrangler dev did not start:\n${devOut}`);
-    await new Promise((r) => setTimeout(r, 300));
-  }
+  dev = await startHosted(persist);
+  base = dev.base;
+  if (url) url = `${base}${new URL(url).pathname}`;
 }
 
-/** Stops `wrangler dev`, waiting for it to exit when it has not yet. */
 async function down(): Promise<void> {
   const d = dev;
   dev = undefined;
-  if (!d || d.exitCode !== null || d.signalCode !== null) return;
-  // On Windows, wrangler starts workerd as a process of its own, and closing wrangler alone leaves that one holding the
-  // port, so the next up() cannot bind it. `taskkill /T` ends the whole tree there. CI runs this file on Ubuntu only.
-  if (process.platform === 'win32' && d.pid) spawnSync('taskkill', ['/pid', String(d.pid), '/T', '/F'], { stdio: 'ignore' });
-  else d.kill('SIGTERM');
-  await new Promise<void>((r) => { if (d.exitCode !== null) { r(); return; } d.once('exit', () => r()); });
+  await d?.stop();
 }
 
 /** A restart: the next object the platform builds has forgotten the key, so a sealed inbox answers locked. */
@@ -71,7 +50,6 @@ async function until<T>(check: () => Promise<T | undefined>, ms = 20_000): Promi
   }
 }
 
-let url = '';
 let owner = '';
 let agentToken = '';
 let KEY = '';
@@ -101,10 +79,7 @@ function postInChild(creds: { url: string; token: string; key: string }, agent: 
 
 describe('a sealed hosted inbox, and the clients that carry its key', () => {
   before(async () => {
-    const seed = spawnSync(WRANGLER, ['kv', 'key', 'put', 'invite:sealed-clients-0123456789ab', '5 2099-01-01T00:00:00Z', '--binding', 'INVITES', '--local', '--persist-to', persist], { cwd: ROOT, env, encoding: 'utf8', shell });
-    assert.equal(seed.status, 0, seed.stderr);
-    port = await freePort();
-    base = `http://127.0.0.1:${port}`;
+    seedInvite(persist, 'sealed-clients-0123456789ab', 5);
     await up();
     KEY = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url');
     const made = (await (await fetch(`${base}/new`, { method: 'POST', body: JSON.stringify({ invite: 'sealed-clients-0123456789ab', key: KEY }) })).json()) as { url: string; login: string };
