@@ -126,6 +126,18 @@ describe('a card an earlier inbox stored', () => {
     assert.equal(inbox.postCard(agent, card({ options: [{ label: 'Yes' }] })).status, undefined);
   });
 
+  it('loses a text that is not a string at a patch of its pull requests alone', async () => {
+    const { inbox, stored } = setup();
+    await stored({ text: 5 });
+    assert.equal(inbox.patchCard(agent, 'c', [], undefined, undefined, null).text, undefined);
+  });
+
+  it('is looked up by id when its text is not a string', async () => {
+    const { inbox, stored } = setup();
+    await stored({ text: { a: 1 } });
+    assert.equal(inbox.linkedCards(agent, ['c'])['c']?.preview, undefined);
+  });
+
   it('keeps the options it can draw when one entry has no label', async () => {
     const { inbox, stored } = setup();
     await stored({ options: [{ label: 'Yes' }, {}, null] });

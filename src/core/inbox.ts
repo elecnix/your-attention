@@ -2276,7 +2276,8 @@ export class Inbox {
     // The line follows the card's state: once the person answered, the person will not see an edit of what the card says, and nobody
     // has to judge whether it matters. A patch of pullRequests alone asks the person nothing, so it passes.
     if (list.length && this.store.get<Answer>('answers', id)) throw new InboxError(409, ANSWERED_PATCH_REFUSAL(id));
-    let text = String((card as unknown as Record<string, unknown>)[f] ?? '');
+    // Every patch field holds a string, so anything else is what an inbox that checked less stored, and reads as empty.
+    let text = storedString((card as unknown as Record<string, unknown>)[f]) ?? '';
     for (const [i, e] of list.entries()) {
       const old = String(e?.old ?? '');
       // An empty old text fills a field that is empty.
@@ -2302,7 +2303,8 @@ export class Inbox {
     const nextPullRequests = hasField
       ? (pullRequests === null || (Array.isArray(pullRequests) && !pullRequests.length) ? undefined : checkPullRequests(pullRequests))
       : rest.pullRequests;
-    return { card, input: { ...rest, [f]: text, pullRequests: nextPullRequests } };
+    // A patch of pullRequests alone leaves the field as rest carries it, which drops a value that is not a string.
+    return { card, input: { ...rest, ...(list.length ? { [f]: text } : {}), pullRequests: nextPullRequests } };
   }
 
   /** Merge tags into a card that is already posted, so a card that went out without a topic can be found by a search
@@ -3079,7 +3081,8 @@ export class Inbox {
       const card = this.store.get<Card>('cards', id);
       if (!card || (caller.role !== 'owner' && card.token !== caller.token)) continue;
       const outcome = linkOutcome(card, this.store.get<Answer>('answers', id));
-      out.push([id, { title: card.title, ...(card.text ? { preview: card.text.slice(0, 300) } : {}), ...(card.archivedAt ? { archivedAt: card.archivedAt } : {}), outcome }]);
+      const text = storedString(card.text);
+      out.push([id, { title: card.title, ...(text ? { preview: text.slice(0, 300) } : {}), ...(card.archivedAt ? { archivedAt: card.archivedAt } : {}), outcome }]);
     }
     // fromEntries makes every id an own key, even one named like an Object property.
     return Object.fromEntries(out);
