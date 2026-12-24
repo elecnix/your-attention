@@ -237,6 +237,27 @@ describe('the record of who set a tag', () => {
   });
 });
 
+describe('the tag rules a post is held to', () => {
+  it('leave out the inbox\'s own cards, which keep the tags they send', () => {
+    const inbox = fresh();
+    inbox.setSettings({ maxTagChars: 16 });
+    const tags = { topic: 'x'.repeat(17), priority: 'P4' };
+    for (const kind of ['system', 'ask'] as const) assert.deepEqual(inbox.postCard({ token: '', role: 'owner' }, { id: kind, agent: 'system', kind, title: 'q', deliver: 'none', tags }).tags, tags, kind);
+  });
+
+  it('read tags that are not an object as none, so the card takes its agent\'s defaults', () => {
+    const inbox = fresh();
+    inbox.setDefaultTags(agent, { agent: 's1', tags: { repo: 'acme/api' } });
+    for (const tags of ['topic', ['topic'], 7, null]) assert.deepEqual(inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'q', tags: tags as unknown as Record<string, string> }).tags, { repo: 'acme/api' }, JSON.stringify(tags));
+  });
+
+  it('name the level a repost asks for, not the one the card had', () => {
+    const inbox = fresh();
+    inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'q', priority: 'later' });
+    assert.match(refusal(() => inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'q', priority: 'now', tags: { priority: 'P4' } })), /priority=now on this card$/);
+  });
+});
+
 describe('a post with a tag fault and another one', () => {
   const LONG = { topic: 'x'.repeat(65) };
   const post = (inbox: Inbox, card: Record<string, unknown>) => (): unknown => inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'q', tags: LONG, ...card });
