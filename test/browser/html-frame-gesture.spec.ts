@@ -14,7 +14,7 @@ test.beforeEach(async () => {
 test.afterEach(async () => { await inbox.close(); });
 
 const PDF = { src: `data:application/pdf;base64,${Buffer.from('%PDF-1.4\n%%EOF\n').toString('base64')}`, name: 'doc.pdf' };
-const WAITING = 'Waiting for your click to finish, so an agent cannot answer as you.';
+const WAITING = 'Checking that this came from you, so an agent cannot answer as you. This takes a few seconds.';
 
 /** Open the page with no gesture at all. Playwright's own checks on the page, such as a locator's wait, give the page a
  * user activation that no event shows, so a test that proves an answer is ignored reads only the console and the inbox. */
