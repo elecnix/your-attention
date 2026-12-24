@@ -47,7 +47,7 @@ const RULES: Record<keyof Card, { repost: Rule; patch: Rule }> = {
   // A post without one of these gets the default, so 'ask' is what this card has either way.
   kind: both('kept'), priority: { repost: { now: 'soon' }, patch: 'kept' }, deliver: { repost: { now: 'stream' }, patch: 'kept' },
   // The card keeps these through a post that leaves them out.
-  attachments: both('kept'), template: both('kept'), widgets: both('kept'), responses: both('kept'), status: both('kept'), secretMaxAge: both('kept'), series: both('kept'), follows: both('kept'),
+  attachments: both('kept'), template: both('kept'), widgets: both('kept'), responses: both('kept'), status: both('kept'), statusAt: both('kept'), secretMaxAge: both('kept'), series: both('kept'), follows: both('kept'),
   // The inbox writes these, and a revision never changes them.
   followedBy: both('kept'), triage: both('kept'), pushback: both('kept'), broadcast: both('kept'), pushed: both('kept'), createdAt: both('kept'), closed: both('kept'), replies: both('kept'),
   reassignedFrom: both('kept'), returnNotices: both('kept'),
@@ -57,7 +57,7 @@ const RULES: Record<keyof Card, { repost: Rule; patch: Rule }> = {
   // Only a card of kind `secret` keeps its request.
   secret: both('cleared'),
   // No revision carries these over.
-  images: both('cleared'), bodyFallback: both('cleared'), localFiles: both('cleared'), statusAt: both('cleared'), requireCard: both('cleared'), subscription: both('cleared'),
+  images: both('cleared'), bodyFallback: both('cleared'), localFiles: both('cleared'), requireCard: both('cleared'), subscription: both('cleared'),
   proposedBy: both('cleared'), archivedAt: both('cleared'),
 };
 
@@ -107,7 +107,7 @@ describe('a rule a revision follows for one field', () => {
 
   it('takes what the post states over what the card has', () => {
     assert.equal(one('status', {}, { status: 'ready' }), 'ready');
-    assert.equal(one('status', {}, { status: '' }), '');
+    assert.equal(one('status', {}, { status: '' }), undefined);
     assert.equal(one('series', {}, { series: 'digest' }), 'digest');
     assert.equal(one('follows', {}, { follows: 'c9' }), 'c9');
     assert.equal(one('follows', {}, { follows: '' }), '');
@@ -182,7 +182,7 @@ describe('the card the inbox makes of a post', () => {
   it('has every field in one order, the empty ones too', () => {
     const card = new Inbox(new MemoryStorage(), () => NOW, new MemoryBlobs()).postCard(self, { id: 'c1', agent: 's1', title: 'q' });
     assert.deepEqual(Object.keys(card), ['id', 'agent', 'token', 'kind', 'title', 'text', 'recommendation', 'body', 'options', 'multiple', 'questions', 'approvals', 'dialog', 'screen', 'secret',
-      'secrets', 'privileged', 'otp', 'otpHolder', 'html', 'attachments', 'template', 'widgets', 'responses', 'priority', 'asked', 'status', 'expiresAt', 'rating', 'secretMaxAge', 'triage', 'pushback',
+      'secrets', 'privileged', 'otp', 'otpHolder', 'html', 'attachments', 'template', 'widgets', 'responses', 'priority', 'asked', 'status', 'statusAt', 'expiresAt', 'rating', 'secretMaxAge', 'triage', 'pushback',
       'history', 'broadcast', 'pushed', 'origin', 'from', 'tags', 'tagFrom', 'pullRequests', 'follows', 'followedBy', 'deliver', 'version', 'createdAt', 'updatedAt', 'closed', 'replies']);
   });
 

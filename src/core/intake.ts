@@ -73,6 +73,10 @@ function checkOptions(options: unknown): void {
   });
 }
 
+/** A state label as the status route and a post both keep it: trimmed, at most 60 characters, and none when nothing is
+ * left. Cleaning a clean label changes nothing. */
+export const stateLabel = (value: unknown): string | undefined => storedString(value)?.trim().slice(0, 60).trim() || undefined;
+
 /** The entries of a stored card's options that have a label, or none where an inbox that checked less stored no such entry. */
 export function drawableOptions(options: unknown): Option[] | undefined {
   if (!Array.isArray(options)) return undefined;
@@ -254,6 +258,9 @@ export function draftCard(request: NewCard, stored: Card | undefined, facts: Car
   const { id, token, now, priority, answered, otpHolder } = facts;
   const { body, template, widgets, responses, attachments, tags, tagFrom, secrets, privileged, otp } = parts;
   const kind = request.kind ?? 'ask';
+  // As on the status route: an empty label clears it, and an unchanged label keeps the moment it had.
+  const status = stateLabel(request.status ?? stored?.status);
+  const statusAt = status === stateLabel(stored?.status) ? stored?.statusAt : status ? now : undefined;
   return {
     id,
     agent: request.agent,
@@ -284,7 +291,8 @@ export function draftCard(request: NewCard, stored: Card | undefined, facts: Car
     priority,
     // The card that answers the inbox's ask is marked as it is stored, like its priority, and a later patch keeps it.
     asked: request.asked === true ? true : undefined,
-    status: request.status ?? storedString(stored?.status),
+    status,
+    statusAt,
     expiresAt: request.expiresAt,
     rating: request.rating,
     // The inbox holds a typed value's record to the same 24 hours it holds any grant to. A revision that leaves it out
