@@ -117,6 +117,23 @@ describe('a patched card with widgets, as the card.created hook receives it', ()
     const { widgets, responses } = inbox.getCard('r1');
     assert.deepEqual({ widgets, responses }, record, 'the stored card keeps it too');
   });
+
+  it('records only what a new body places when a card is posted again, in the hook and in the store', () => {
+    const inbox = new Inbox(new MemoryStorage());
+    const agent = { token: 'ta', role: 'agent' as const };
+    const heard: { widgets: unknown; responses: unknown }[] = [];
+    inbox.connectExtension({ token: 'tx', role: 'extension' }, { name: 'triage', hooks: ['card.created'] }, (e) => {
+      if (e.type === 'hook' && e.hook === 'card.created') heard.push({ widgets: e.card.widgets, responses: e.card.responses });
+    });
+    inbox.saveWidget('note', 'root = TextContent({{text}})', undefined, { response: 'Read: {{text}}' });
+    inbox.saveWidget('tag', 'root = Tag({{label}})');
+    inbox.postCard(agent, { id: 'r1', agent: 's1', title: 'Review', body: 'root = Card([n])\nn = widget note {"text": "Ready."}' });
+    inbox.postCard(agent, { id: 'r1', agent: 's1', title: 'Review', body: 'root = Card([t])\nt = widget tag {"label": "new"}' });
+    const record = { widgets: [{ name: 'tag', version: 1 }], responses: undefined };
+    assert.deepEqual(heard[1], record, 'the hook hears of no widget the new body dropped');
+    const { widgets, responses } = inbox.getCard('r1');
+    assert.deepEqual({ widgets, responses }, record);
+  });
 });
 
 describe('widget limits and records', () => {

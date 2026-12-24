@@ -5,14 +5,14 @@ import { InboxError } from './errors.ts';
 import type { Card, NewCard, Template } from './types.ts';
 import { distinctWidgets, expandWidgets, fill, type WidgetSource } from './widgets.ts';
 
-/** The saved parts a body may name. Each lookup throws when nothing has that name or version. */
+/** The saved parts a body may name. `template` throws for an unknown name, and `widget` for an unknown name or version. */
 export interface Catalog {
   template(name: string): Template;
   widget(name: string, version?: number): WidgetSource;
 }
 
 /** What the agent sent for the body. A `post` gives the whole card, whether it is new or posted again under its own id.
- * A `patch` gives the stored card with one field edited. */
+ * A `patch` gives the stored card with an edit to one field, to its pull requests, or to both. */
 export interface BodyRequest extends Pick<NewCard, 'body' | 'template'> {
   kind: 'post' | 'patch';
 }
