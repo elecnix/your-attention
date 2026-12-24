@@ -5524,8 +5524,8 @@ export class Inbox {
     // The purge that follows deletes its images, because nothing waits for a sweep and a delete may fail. They are listed
     // before the records go, so a crash between the two loses none.
     const old = this.store.list<SentCard>('sent').filter((sent) => now - sent.sentAt >= SENT_KEEP_MS);
-    const images = old.flatMap((sent) => (sent.images ?? []).map((f) => f.id ?? ''));
-    if (images.length) this.store.put('meta', PENDING_FILE_DELETES, [...this.pendingFileDeletes(), ...images]);
+    const images = old.flatMap((sent) => (sent.images ?? []).flatMap((f) => (f.id ? [f.id] : [])));
+    if (images.length) this.store.put('meta', PENDING_FILE_DELETES, [...new Set([...this.pendingFileDeletes(), ...images])]);
     for (const sent of old) this.store.delete('sent', sent.id);
     this.expireDue();
     for (const p of this.store.list<Pairing>('pairings')) {

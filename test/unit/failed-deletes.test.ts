@@ -55,6 +55,24 @@ describe('a sweep of a sent card whose image the store fails to delete', () => {
     assert.equal(files.size, 0);
   });
 
+  it('keeps the files that already wait, and lists each file once', async () => {
+    const { inbox, files, store, records, sendOld } = setup();
+    await sendOld();
+    store.fails = true;
+    inbox.sweep();
+    await inbox.purge();
+    await sendOld();
+    const remove = records.delete.bind(records);
+    records.delete = (collection, id) => { if (collection === 'sent') throw new Error('the storage is down'); remove(collection, id); };
+    assert.throws(() => inbox.sweep(), /the storage is down/);
+    records.delete = remove;
+    inbox.sweep();
+    assert.equal(records.get<string[]>('meta', 'pending-file-deletes')?.length, 2);
+    store.fails = false;
+    await inbox.purge();
+    assert.equal(files.size, 0);
+  });
+
   it('lists every image in one write, before it deletes the record of a card', async () => {
     const { inbox, records, sendOld } = setup();
     await sendOld(2, 2);

@@ -6,8 +6,9 @@
 \* run while a purge awaits. Each of them reads and writes the list in one synchronous step.
 \*
 \* `Reread = TRUE` is the code: after its await, a purge reads the list again, takes out what it
-\* tried and puts back what failed. `Reread = FALSE` is the arrangement before it, where a purge
-\* wrote its own failures over the list it had read before the await.
+\* tried and puts back what failed. `Reread = FALSE` is the purge from before sweeps added to the
+\* list: it wrote its own failures over the list, and touched it only when it had failures to add or
+\* files to take out.
 \*
 \* The model leaves out two things. Past a cap of 1,000 files, the code drops a file whose delete just
 \* failed. A crash while a purge awaits loses the files of the cards it had just deleted.
@@ -22,21 +23,23 @@ VARIABLES
   stored,   \* the files in the store
   pending,  \* the list of files that wait for a purge
   waits,    \* a purge awaits its deletes
-  tried     \* the files that purge deletes
+  tried,    \* the files that purge deletes
+  began     \* the list as that purge read it when it started
 
-vars == <<listed, stored, pending, waits, tried>>
+vars == <<listed, stored, pending, waits, tried, began>>
 
 Init == /\ listed = FILES
         /\ stored = FILES
         /\ pending = {}
         /\ waits = FALSE
         /\ tried = {}
+        /\ began = {}
 
 \* A sweep deletes a sent card and leaves its image to a purge.
 Sweep(f) == /\ f \in listed
             /\ listed' = listed \ {f}
             /\ pending' = pending \union {f}
-            /\ UNCHANGED <<stored, waits, tried>>
+            /\ UNCHANGED <<stored, waits, tried, began>>
 
 \* A purge deletes the cards that list `old`, then waits for the delete of their files and the list's.
 PurgeStarts(old) == /\ ~waits
@@ -44,15 +47,18 @@ PurgeStarts(old) == /\ ~waits
                     /\ pending \union old # {}
                     /\ waits' = TRUE
                     /\ tried' = pending \union old
+                    /\ began' = pending
                     /\ listed' = listed \ old
                     /\ UNCHANGED <<stored, pending>>
 
 PurgeEnds(failed) == /\ waits
                      /\ failed \subseteq tried
                      /\ stored' = stored \ (tried \ failed)
-                     /\ pending' = (IF Reread THEN (pending \ tried) \union failed ELSE failed)
+                     /\ pending' = (IF Reread THEN (pending \ tried) \union failed
+                                    ELSE IF failed \union began # {} THEN failed ELSE pending)
                      /\ waits' = FALSE
                      /\ tried' = {}
+                     /\ began' = {}
                      /\ UNCHANGED <<listed>>
 
 Next == \/ \E f \in FILES : Sweep(f)
