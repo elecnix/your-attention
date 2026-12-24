@@ -454,10 +454,6 @@ function BodyCheck({ body, onParsed }) {
   return h('div', { hidden: true, 'data-body-check': '' }, h(Renderer, { response: body, library: parseOnlyLibrary(), onParseResult: (p) => p && p.meta && onParsed(p) }));
 }
 
-// One rendered card. Its initial state is read once, so later renders keep what you typed.
-// A body may not draw whole: one stored before your own inbox checked bodies, for which the inbox sends `bodyFallback`,
-// or one the hosted inbox took unchecked. For that one the page finds the faults itself, draws the same fallback, and
-// reports the faults, so the card goes back to its agent.
 /** Draws what `draw` returns. What it computes then runs inside the boundary above it, which App's own render is not. */
 export const Drawn = ({ draw }) => draw();
 
@@ -483,6 +479,10 @@ export class CardBoundary extends React.Component {
   }
 }
 
+// One rendered card. Its initial state is read once, so later renders keep what you typed.
+// A body may not draw whole: one stored before your own inbox checked bodies, for which the inbox sends `bodyFallback`,
+// or one the hosted inbox took unchecked. For that one the page finds the faults itself, draws the same fallback, and
+// reports the faults, so the card goes back to its agent.
 export function CardView({ draftKey, card, onAction, recommendationText, beforeComment = null, answerStays }) {
   const faultsTo = React.useContext(DrawFaults);
   const [own, setOwn] = React.useState(null);
