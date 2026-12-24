@@ -5,9 +5,10 @@
 import { ATTACHMENT_TYPES, statedAttachmentType } from './attachment-type.ts';
 import { attachmentName, checkAttachmentCount, cleanName, refAttachment, typeFromName } from './attachments.ts';
 import { InboxError } from './errors.ts';
+import { checkPullRequests } from './pull-requests.ts';
 import { checkTagSide, keptTagFrom, mergeDefaultTags, PRIORITY_TAG, priorityTagMessage, tagObject } from './tags.ts';
-import type { Attachment, Card, CardVersion, NewAttachment, NewCard, Template } from './types.ts';
-import { distinctWidgets, expandWidgets, fill, type WidgetSource } from './widgets.ts';
+import { MAX_AGENT_CHARS, MAX_TITLE_CHARS, type AskQuestion, type Attachment, type Card, type CardKind, type CardVersion, type NewAttachment, type NewCard, type Template } from './types.ts';
+import { distinctWidgets, expandWidgets, fill, placementMessage, placementsIn, type WidgetSource } from './widgets.ts';
 
 /** The saved parts a body may name. `template` throws for an unknown name, and `widget` for an unknown name or version. */
 export interface Catalog {
@@ -18,6 +19,65 @@ export interface Catalog {
 /** A `post` gives the whole card, whether it is new or posted again under its own id. A `patch` gives the stored card
  * with an edit to one field, to its pull requests, or to both. */
 export type RequestKind = 'post' | 'patch';
+
+/** The title and the agent of the card a request names, trimmed. A card has both, each within its length. */
+export function cardHeading(input: NewCard): { title: string; agent: string } {
+  const title = String(input.title ?? '').trim();
+  if (!title) throw new InboxError(400, 'title is required');
+  const agent = String(input.agent ?? '').trim();
+  if (!agent) throw new InboxError(400, 'agent is required');
+  if (agent.length > MAX_AGENT_CHARS) throw new InboxError(400, `agent must be at most ${MAX_AGENT_CHARS} characters`);
+  if (title.length > MAX_TITLE_CHARS) throw new InboxError(400, `title must be at most ${MAX_TITLE_CHARS} characters`);
+  return { title, agent };
+}
+
+/** Refuse a field that is wrong whatever the inbox holds, and return the pull requests the card names, as they are stored. */
+export function checkFields(input: NewCard): Card['pullRequests'] {
+  if (input.rating !== undefined && !(Number.isInteger(input.rating) && input.rating >= 1 && input.rating <= 5)) throw new InboxError(400, 'rating must be 1 to 5');
+  if (input.secretMaxAge !== undefined && !(Number.isInteger(input.secretMaxAge) && input.secretMaxAge > 0)) throw new InboxError(400, 'secretMaxAge must be a whole number of milliseconds above 0');
+  if (!input.multiple && Array.isArray(input.options) && input.options.filter((o) => o?.recommended === true).length > 1) throw new InboxError(400, 'a card without multiple takes at most one recommended option');
+  checkQuestions(input.questions);
+  checkPlacements(input, input.kind ?? 'ask');
+  return input.pullRequests === undefined ? undefined : checkPullRequests(input.pullRequests);
+}
+
+/** The page draws each question from these fields, and the answer picks an option by its label, so two options with one label could not be told apart. */
+function checkQuestions(questions: unknown): void {
+  if (questions === undefined) return;
+  if (!Array.isArray(questions)) throw new InboxError(400, 'questions must be a list of {question, text, options, multiSelect}');
+  questions.forEach((q: Partial<AskQuestion> | null, i) => {
+    const at = `question ${i + 1}`;
+    if (!q || typeof q !== 'object' || typeof q.question !== 'string' || !q.question.trim()) throw new InboxError(400, `${at}: question must be a non-empty string`);
+    if (q.text !== undefined && typeof q.text !== 'string') throw new InboxError(400, `${at}: text must be a string`);
+    if (q.options === undefined) return;
+    if (!Array.isArray(q.options)) throw new InboxError(400, `${at}: options must be a list of {label, description, recommended}`);
+    const labels = new Set<string>();
+    for (const o of q.options) {
+      if (!o || typeof o !== 'object' || typeof o.label !== 'string') throw new InboxError(400, `${at}: each option needs a label`);
+      if (labels.has(o.label)) throw new InboxError(400, `${at}: two options have the label ${o.label}`);
+      labels.add(o.label);
+    }
+    if (!q.multiSelect && q.options.filter((o) => o.recommended === true).length > 1) throw new InboxError(400, `${at}: a question without multiSelect takes at most one recommended option`);
+  });
+}
+
+/** The page draws the title, the text, the recommendation and a question's words as prose, and fills a widget only
+ * where it draws OpenUI Lang, which is the body. So a card that places a widget in one of them is refused here, since
+ * the line would show as text and the person would see no field for it, as a secret asked for this way gets. The rule
+ * covers what an agent posts, as the diagram check does: the inbox's own system cards quote an agent's words, such as a
+ * guidance proposal that keeps the proposed text in the card, and the person decides on that quote. */
+function checkPlacements(input: NewCard, kind: CardKind): void {
+  if (kind === 'system') return;
+  const fields: [string, unknown][] = [['title', input.title], ['text', input.text], ['recommendation', input.recommendation]];
+  for (const [i, q] of (Array.isArray(input.questions) ? input.questions : []).entries()) {
+    if (!q || typeof q !== 'object') continue;
+    fields.push([`question ${i + 1}`, q.question], [`question ${i + 1}'s text`, q.text]);
+  }
+  for (const [field, value] of fields) {
+    const placements = placementsIn(value);
+    if (placements.length) throw new InboxError(400, placementMessage(field, placements));
+  }
+}
 
 /** What the agent sent for the body. */
 export interface BodyRequest extends Pick<NewCard, 'body' | 'template'> {

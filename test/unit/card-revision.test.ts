@@ -1,11 +1,11 @@
 // What a revision does to each field of the card it revises, and which refusal a post with two faults hears.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { Inbox, InboxError, MAX_AGENT_CHARS, MAX_FROM_CHARS, MAX_TITLE_CHARS, SYSTEM_AGENT, type Caller } from '../../src/core/inbox.ts';
+import { Inbox, InboxError, SYSTEM_AGENT, type Caller } from '../../src/core/inbox.ts';
 import { GRANT_MAX_MS } from '../../src/core/secret-sources.ts';
 import { MemoryBlobs, MemoryStorage } from '../../src/core/storage.ts';
 import type { TypingClient } from '../../src/core/typing.ts';
-import type { Card, NewCard } from '../../src/core/types.ts';
+import { MAX_AGENT_CHARS, MAX_FROM_CHARS, MAX_TITLE_CHARS, type Card, type NewCard } from '../../src/core/types.ts';
 import { agent, answered } from './fixture.ts';
 
 const NOW = 1_000;

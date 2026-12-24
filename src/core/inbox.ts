@@ -22,9 +22,10 @@ import { GRANT_MAX_MS, type AccessGrant, type SecretQuery, type SecretSources, t
 import { endReason, endSecret, initialCeiling, isGrantValue, MAX_RETENTION_MS, newSecretId, noteOpened, sameSealed, secretInfo, secretLive, TOMBSTONE_MS } from './secret-records.ts';
 import { MAX_DIAGRAMS, bodyProblemsMessage, checkDiagrams, diagramMessage, findDiagrams, requireChecked, type CheckedDiagrams, type DiagramCheck } from './diagrams.ts';
 import { attachmentName, attachmentType, checkAttachmentCount, cleanName, namedAttachments, plannedAttachments, typeFromName } from './attachments.ts';
-import { draftAttachments, draftBody, draftHistory, draftTags, type Catalog, type RequestKind } from './intake.ts';
+import { cardHeading, checkFields, draftAttachments, draftBody, draftHistory, draftTags, type Catalog, type RequestKind } from './intake.ts';
+import { checkPullRequests } from './pull-requests.ts';
 import { checkTagSide, keptTagFrom, mergeDefaultTags, PRIORITY_TAG, priorityTagMessage, tagObject } from './tags.ts';
-import { BUILTIN_WIDGETS, placementMessage, placementsIn, respond, type WidgetSource } from './widgets.ts';
+import { BUILTIN_WIDGETS, respond, type WidgetSource } from './widgets.ts';
 import { WAITING_STATES, cardState, isWaiting, recipient } from './card-state.ts';
 import { clockOf, earlier, LiveIndexStorage, revokedUnannounced, type LiveCard, type LiveClock } from './live.ts';
 import { PinLock } from './pin.ts';
@@ -36,7 +37,7 @@ import { MemoryBlobs, type BlobStore, type Storage } from './storage.ts';
 import { cleanTags, publicMove, SummarizedStorage, tagText, type AnswerSummary, type CardSummary, type ClearedCard } from './summary.ts';
 import { Usage } from './telemetry.ts';
 import { generateVapid, sendPush, b64urlDecode, type Vapid } from './webpush.ts';
-import { DEFAULT_MAX_TAG_CHARS, MAX_PULL_REQUESTS, MAX_TAG_CHARS_LIMIT, MAX_TAGS, MIN_TAG_CHARS, RESUME_MODES, STREAM_VERSION, tagLimit } from './types.ts';
+import { DEFAULT_MAX_TAG_CHARS, MAX_AGENT_CHARS, MAX_FROM_CHARS, MAX_TAG_CHARS_LIMIT, MAX_TAGS, MAX_TITLE_CHARS, MIN_TAG_CHARS, RESUME_MODES, STREAM_VERSION, tagLimit } from './types.ts';
 import { GUIDANCE_BASELINE_VERSION, GUIDANCE_CHANGES, planRelease, type GuidanceChange } from './guidance-changes.ts';
 import { UNKNOWN_BUILD, type Build, type InboxKind } from './version.ts';
 import type {
@@ -478,7 +479,6 @@ export const MAX_CARD_BYTES = 256 * 1024;
  * title and text again, so twice that covers the most a post adds. */
 const STORAGE_POST_BYTES = 2 * MAX_CARD_BYTES;
 export const MAX_SOURCE_BYTES = 64 * 1024;
-export const MAX_FROM_CHARS = 80;
 export const MAX_VERSIONS = 50;
 export const MAX_WEBHOOKS = 5;
 export const MAX_SUBSCRIPTIONS = 20;
@@ -497,7 +497,6 @@ const RESERVED_HEADER = /^(content-type|content-length|host|transfer-encoding|co
 /** The pins one inbox keeps: a tag key or value follows the inbox's `maxTagChars`, as in the card's summary, and an
  * agent id is at most 80 characters, as a card's agent is. */
 export const MAX_PINS = 20;
-export const MAX_AGENT_CHARS = 80;
 /** Why an answer cannot go with a card to another agent: a field on it acts for the session that posted the card. */
 export const ANSWER_STAYS = 'Send this answer first: it holds a field only the agent that asked can use.';
 
@@ -506,8 +505,6 @@ export type AnswerInput = { values?: Record<string, unknown>; comment?: string; 
 
 /** The longest reason a reassignment keeps, such as `fix-login retired`. */
 export const MAX_REASSIGN_WHY = 200;
-/** The longest title a card carries, and a copy of one: a copy's title holds its prefix and the card's title together. */
-export const MAX_TITLE_CHARS = 300;
 /** The longest note a forward or a hand-over carries, which the page's dialogs cap at the same length. */
 export const MAX_NOTE = 2000;
 /** Why a card the person handed over changed hands, which the card keeps in place of a retirement. */
@@ -1188,25 +1185,13 @@ export class Inbox {
    * `opts.revise` marks a patch, which edits one field and keeps the tags the card already carries. */
   postCard(caller: Caller, input: NewCard, storedFiles?: Set<string>, checked?: CheckedDiagrams, prepared?: Map<Capability, unknown>, opts: { revise?: boolean; client?: boolean } = {}): Card {
     if (!input || typeof input !== 'object') throw new InboxError(400, 'card must be an object');
-    const title = String(input.title ?? '').trim();
-    if (!title) throw new InboxError(400, 'title is required');
-    const agent = String(input.agent ?? '').trim();
-    if (!agent) throw new InboxError(400, 'agent is required');
-    if (agent.length > MAX_AGENT_CHARS) throw new InboxError(400, `agent must be at most ${MAX_AGENT_CHARS} characters`);
-    if (title.length > MAX_TITLE_CHARS) throw new InboxError(400, `title must be at most ${MAX_TITLE_CHARS} characters`);
+    const { title, agent } = cardHeading(input);
     if (agent === SYSTEM_AGENT && caller.token !== '') throw new InboxError(403, 'the system agent is reserved');
     this.makeRoom(input.id);
     const levels = this.priorities();
     const priority = input.priority ?? (levels.some((l) => l.id === 'soon') ? 'soon' : levels[0]?.id ?? 'soon');
     if (!levels.some((l) => l.id === priority)) throw new InboxError(400, `priority must be one of ${levels.map((l) => l.id).join(', ')}`);
-    if (input.rating !== undefined && !(Number.isInteger(input.rating) && input.rating >= 1 && input.rating <= 5)) throw new InboxError(400, 'rating must be 1 to 5');
-    if (input.secretMaxAge !== undefined && !(Number.isInteger(input.secretMaxAge) && input.secretMaxAge > 0)) throw new InboxError(400, 'secretMaxAge must be a whole number of milliseconds above 0');
-    if (!input.multiple && Array.isArray(input.options) && input.options.filter((o) => o?.recommended === true).length > 1) throw new InboxError(400, 'a card without multiple takes at most one recommended option');
-    checkQuestions(input.questions);
-    checkPlacements(input, input.kind ?? 'ask');
-    // The pull requests the card is about, as the caller gives them: one object or an array. Stored as given, so a reader
-    // sees which shape it has; a repost without the field leaves the card without one, as a repost of its text does.
-    const pullRequests = input.pullRequests === undefined ? undefined : checkPullRequests(input.pullRequests);
+    const pullRequests = checkFields(input);
     const id = cardId(input);
 
     const kind = input.kind ?? 'ask';
@@ -6170,44 +6155,6 @@ function withOptionIds(options: Option[] | undefined): Option[] | undefined {
   });
 }
 
-/** The page draws each question from these fields, and the answer picks an option by its label, so two options with one label could not be told apart. */
-function checkQuestions(questions: unknown): void {
-  if (questions === undefined) return;
-  if (!Array.isArray(questions)) throw new InboxError(400, 'questions must be a list of {question, text, options, multiSelect}');
-  questions.forEach((q: Partial<AskQuestion> | null, i) => {
-    const at = `question ${index(i)}`;
-    if (!q || typeof q !== 'object' || typeof q.question !== 'string' || !q.question.trim()) throw new InboxError(400, `${at}: question must be a non-empty string`);
-    if (q.text !== undefined && typeof q.text !== 'string') throw new InboxError(400, `${at}: text must be a string`);
-    if (q.options === undefined) return;
-    if (!Array.isArray(q.options)) throw new InboxError(400, `${at}: options must be a list of {label, description, recommended}`);
-    const labels = new Set<string>();
-    for (const o of q.options) {
-      if (!o || typeof o !== 'object' || typeof o.label !== 'string') throw new InboxError(400, `${at}: each option needs a label`);
-      if (labels.has(o.label)) throw new InboxError(400, `${at}: two options have the label ${o.label}`);
-      labels.add(o.label);
-    }
-    if (!q.multiSelect && q.options.filter((o) => o.recommended === true).length > 1) throw new InboxError(400, `${at}: a question without multiSelect takes at most one recommended option`);
-  });
-}
-
-/** The page draws the title, the text, the recommendation and a question's words as prose, and fills a widget only
- * where it draws OpenUI Lang, which is the body. So a card that places a widget in one of them is refused here, since
- * the line would show as text and the person would see no field for it, as a secret asked for this way gets. The rule
- * covers what an agent posts, as the diagram check does: the inbox's own system cards quote an agent's words, such as a
- * guidance proposal that keeps the proposed text in the card, and the person decides on that quote. */
-function checkPlacements(input: NewCard, kind: CardKind): void {
-  if (kind === 'system') return;
-  const fields: [string, unknown][] = [['title', input.title], ['text', input.text], ['recommendation', input.recommendation]];
-  for (const [i, q] of (Array.isArray(input.questions) ? input.questions : []).entries()) {
-    if (!q || typeof q !== 'object') continue;
-    fields.push([`question ${index(i)}`, q.question], [`question ${index(i)}'s text`, q.text]);
-  }
-  for (const [field, value] of fields) {
-    const placements = placementsIn(value);
-    if (placements.length) throw new InboxError(400, placementMessage(field, placements));
-  }
-}
-
 /** A cursor is where the next page starts in the matched list, encoded so a caller treats it as opaque. */
 function writeCursor(offset: number): string {
   return btoa(String(offset));
@@ -6498,33 +6445,6 @@ const ORIGIN_FIELDS = ['harness', 'session', 'name', 'handle', 'host', 'machine'
 /** The origin fields a presence row keeps: what labels a session on a card, what opens its pane, and the workspace the
  * Agents section groups it by. The tab label stays a card's, since the list groups by the workspace alone. */
 const PRESENCE_ORIGIN_FIELDS = ['harness', 'session', 'name', 'handle', 'host', 'machine', 'herdrPane', 'herdrWorkspace'] as const;
-
-/** One pull request an agent names on a card: the owner, the repo and the number, and nothing else. The identifier is
- * all the inbox keeps, because GitHub holds the title, the address and the state, and they go stale here. */
-function checkPullRequest(raw: unknown, at: string): PullRequest {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new InboxError(400, `${at} must be an object with owner, repo and number`);
-  const extra = Object.keys(raw as object).filter((k) => k !== 'owner' && k !== 'repo' && k !== 'number');
-  if (extra.length) throw new InboxError(400, `${at} takes only owner, repo and number, and names ${extra.join(', ')}`);
-  const fields = raw as Record<string, unknown>;
-  for (const key of ['owner', 'repo'] as const) {
-    const v = fields[key];
-    if (typeof v !== 'string' || !/^[\w.-]{1,100}$/.test(v)) throw new InboxError(400, `${at}.${key} must be 1 to 100 letters, digits, dots, dashes or underscores`);
-  }
-  const number = fields['number'];
-  if (!Number.isInteger(number) || (number as number) < 1) throw new InboxError(400, `${at}.number must be a positive whole number`);
-  return { owner: fields['owner'] as string, repo: fields['repo'] as string, number: number as number };
-}
-
-/** The pullRequests field as a card post gives it: one object, or an array of 1 to 20. The shape is stored as given, so
- * a reader sees whether the card names one pull request or several. An empty array or object names nothing, and is a 400. */
-function checkPullRequests(raw: unknown): PullRequest | PullRequest[] {
-  if (Array.isArray(raw)) {
-    if (!raw.length) throw new InboxError(400, `pullRequests must name 1 to ${MAX_PULL_REQUESTS} pull requests, and the array is empty`);
-    if (raw.length > MAX_PULL_REQUESTS) throw new InboxError(400, `pullRequests takes at most ${MAX_PULL_REQUESTS} pull requests, and this list has ${raw.length}`);
-    return raw.map((r, i) => checkPullRequest(r, `pullRequests[${i}]`));
-  }
-  return checkPullRequest(raw, 'pullRequests');
-}
 
 /** The origin fields the page knows, each a string of at most 200 characters. */
 function cleanOrigin(origin: unknown): Origin | undefined {
