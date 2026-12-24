@@ -66,9 +66,10 @@ export function useFrameFocus({ frameRef, card, drawn, lastGesture, activationMs
   const [onApprove, setOnApprove] = React.useState(false);
   // Whether the page stopped the card because it took the focus again and again.
   const [often, setOften] = React.useState(false);
-  // Whether the page brings the stopped card back by itself, and whether the person's last press still allows that once.
+  // Whether the page brings the stopped card back by itself, and when the person last pressed Show the page again. A press
+  // allows it once.
   const [returning, setReturning] = React.useState(false);
-  const pressed = React.useRef(false);
+  const pressed = React.useRef(-Infinity);
   const [away, setAway] = React.useState(() => isSensitive(document.activeElement));
   // The page's element that last had the focus, and whether the person's keys belong to it until the focus moves on.
   const field = React.useRef(keepsKeys(document.activeElement) ? document.activeElement : null);
@@ -115,7 +116,8 @@ export function useFrameFocus({ frameRef, card, drawn, lastGesture, activationMs
       if (waiting.version !== version || waiting.closed !== closed) { endWait(); return; }
       // The window's focus event runs this again.
       if (!document.hasFocus()) return;
-      const left = watch.current.lastGesture() + activationMs - performance.now();
+      // A click in the card counts as the person's own only once the time since the card took the focus is over as well.
+      const left = Math.max(watch.current.lastGesture(), focusTaken(card.id).at) + activationMs - performance.now();
       if (left > 0) { later(comeBack, left); return; }
       endWait();
       setStopped(null);
@@ -131,8 +133,8 @@ export function useFrameFocus({ frameRef, card, drawn, lastGesture, activationMs
       setOften(again);
       setStopped(watch.current.version);
       const { version, closed } = watch.current;
-      waiting = pressed.current && !kept.current && performance.now() < shownUntil ? { version, closed } : null;
-      pressed.current = false;
+      waiting = !kept.current && performance.now() < Math.min(shownUntil, pressed.current + activationMs) ? { version, closed } : null;
+      pressed.current = -Infinity;
       setReturning(!!waiting);
       comeBack();
     };
@@ -252,5 +254,5 @@ export function useFrameFocus({ frameRef, card, drawn, lastGesture, activationMs
     const from = restore.current && field.current?.isConnected ? field.current : null;
     (from && takesFocusBack(from) ? from : safePlace(placeRef.current))?.focus({ preventScroll: true });
   }, [halted]);
-  return { halted, often, onApprove, away, returning, showAgain: () => { pressed.current = true; wanted.set(card.id, card.version); setStopped(null); } };
+  return { halted, often, onApprove, away, returning, showAgain: () => { pressed.current = performance.now(); wanted.set(card.id, card.version); setStopped(null); } };
 }

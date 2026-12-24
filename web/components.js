@@ -2039,7 +2039,7 @@ export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, onForward
     // The new tab leaves the sandbox, so the linked page works as it does anywhere. It opens without a reference back to this page.
     // Tab does not stop on this group. It takes the focus when the button that brings the page back goes away.
     h(HtmlRemarks, { key: 'remarks', card, frameRef: ref, nonce, shown: fontStyle !== null && !halted && !away, ...remarks }, h('div', { ref: place, className: 'html-page', role: 'group', 'aria-label': 'The card\'s page', tabIndex: -1 },
-    halted && returning && h('div', { key: 'returning', className: 'note html-returning', role: 'alert' }, 'This card took the keyboard right after you showed it. The inbox hid it, and it comes back in a few seconds. What you typed is still here.'),
+    halted && returning && h('div', { key: 'returning', className: 'note html-returning', role: 'alert' }, 'This card took the keyboard right after you showed it. The inbox hid it. Stay here, and it comes back in a few seconds. What you typed is still here.'),
     halted && !returning && h('div', { key: 'stopped', className: 'note warn html-stopped', role: 'alert' },
       often ? 'This card kept taking the keyboard, so the inbox hid it.' : 'The keyboard moved into this page without a click or the Tab key, so the inbox stopped it.',
       ' What you typed is still here. To use the page, show it again and press Tab.',

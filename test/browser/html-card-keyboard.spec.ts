@@ -269,8 +269,11 @@ test('the page hides a card that moves the focus twice a second and says why, an
 const takesOnce = (ms: number, text = '') => `${CARD}<p>${text}</p><input id=own><script>addEventListener('keydown', function () { console.log('card keydown'); }); addEventListener('load', function () { setTimeout(function () { document.getElementById('own').focus(); }, ${ms}); });</script>`;
 const again = (page: Page) => page.getByRole('button', { name: 'Show the page again' });
 const count = (lines: string[], line: string) => lines.filter((l) => l === line).length;
+/** The page says on the console which of its elements gets the focus, since a test that asks the page would activate it. */
+const sayFocus = (page: Page) => page.addInitScript(() => addEventListener('focusin', (e) => console.log(`page focus ${(e.target as Element).className}`), true));
 /** Open the page on a card, rest in its comment box, and let the agent revise the card to one that takes the focus once. */
 async function hiddenByRevision(page: Page, ms: number) {
+  await sayFocus(page);
   for (const shown of ['.html-stopped', '.html-returning', '.html-moved', 'iframe.html-card']) await sayWhenShown(page, shown);
   const lines = await openUntouched(page);
   await page.getByRole('textbox', { name: 'Comment', exact: true }).focus();
@@ -281,18 +284,17 @@ async function hiddenByRevision(page: Page, ms: number) {
 }
 /** The card went away with the line, comes back by itself and stays, with the focus beside it all along. */
 async function comesBackOnce(page: Page, lines: string[]) {
-  const frames = count(lines, 'shown iframe.html-card');
   await expect.poll(() => count(lines, 'shown .html-returning'), { timeout: 5_000 }).toBe(1);
-  await expect(page.getByRole('alert').filter({ hasText: 'This card took the keyboard right after you showed it.' })).toBeVisible();
-  await expect(again(page)).toHaveCount(0);
-  await expect(page.locator('iframe.html-card')).toHaveCount(0);
-  await expect(group(page)).toBeFocused();
+  // Until the card is back, the test reads only the console. A test that asks the page activates it, as a person's click would.
+  await page.waitForTimeout(1_000);
+  expect(lines.filter((l) => l.startsWith('page focus')).at(-1)).toBe('page focus html-page');
+  const frames = count(lines, 'shown iframe.html-card');
   const moved = count(lines, 'shown .html-moved');
   await expect.poll(() => count(lines, 'shown .html-moved'), { timeout: 12_000 }).toBe(moved + 1);
   await page.waitForTimeout(3_000);
   await expect(page.locator('iframe.html-card')).toHaveCount(1);
   await expect(group(page)).toBeFocused();
-  expect(count(lines, 'shown iframe.html-card')).toBeLessThanOrEqual(frames + 1);
+  expect(count(lines, 'shown iframe.html-card')).toBe(frames + 1);
   expect(count(lines, 'shown .html-returning')).toBe(1);
   expect(count(lines, 'shown .html-stopped')).toBe(1);
 }
@@ -309,6 +311,7 @@ for (const [when, ms] of [['as it loads', 0], ['half a second after it loads', 5
 
 test('one Enter on Show the page again brings back a card that the person opened with Enter in the queue', async ({ page }) => {
   test.setTimeout(60_000);
+  await sayFocus(page);
   for (const shown of ['.html-stopped', '.html-returning', '.html-moved', 'iframe.html-card']) await sayWhenShown(page, shown);
   const lines = consoleLines(page);
   await inbox.agent.post({ id: 'first', agent: 's-first', title: 'First card', text: 'Read me.', priority: 'now' });
@@ -347,6 +350,9 @@ test('the card waits for the person\'s last key, gets none of their keys, and co
   const box = (await page.locator('iframe.html-card').boundingBox())!;
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await expect.poll(() => count(lines, 'shown .html-returning'), { timeout: 10_000 }).toBe(1);
+  await expect(page.getByRole('alert').filter({ hasText: 'This card took the keyboard right after you showed it.' })).toBeVisible();
+  await expect(again(page)).toHaveCount(0);
+  await expect(page.locator('iframe.html-card')).toHaveCount(0);
   await expect(group(page)).toBeFocused();
   const frames = count(lines, 'shown iframe.html-card');
   await page.waitForTimeout(1_500);
@@ -396,6 +402,27 @@ test('a revision ends the wait and shows the new version', async ({ page }) => {
   expect(count(lines, 'shown iframe.html-card')).toBe(frames + 1);
   expect(count(lines, 'shown .html-returning')).toBe(1);
   await expect(again(page)).toBeVisible();
+});
+
+test('a card waits for the person to come back to the window', async ({ page }) => {
+  test.setTimeout(60_000);
+  // The test browser always reports a focused window, so the test answers for it.
+  await page.addInitScript(() => {
+    let away = false;
+    document.hasFocus = () => !away;
+    addEventListener('window-away', () => { away = true; });
+    addEventListener('window-back', () => { away = false; dispatchEvent(new Event('focus')); });
+  });
+  const lines = await hiddenByRevision(page, 100);
+  await again(page).focus();
+  await page.keyboard.press('Enter');
+  await expect.poll(() => count(lines, 'shown .html-returning'), { timeout: 5_000 }).toBe(1);
+  await page.evaluate(() => { dispatchEvent(new Event('window-away')); });
+  const frames = count(lines, 'shown iframe.html-card');
+  await page.waitForTimeout(8_000);
+  expect(count(lines, 'shown iframe.html-card')).toBe(frames);
+  await page.evaluate(() => { dispatchEvent(new Event('window-back')); });
+  await expect.poll(() => count(lines, 'shown iframe.html-card'), { timeout: 2_000 }).toBe(frames + 1);
 });
 
 test('opening another card ends the wait', async ({ page }) => {
