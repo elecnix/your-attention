@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { Inbox, InboxError, SYSTEM_AGENT, type Caller } from '../../src/core/inbox.ts';
+import type { OtpKeyStore } from '../../src/core/otp.ts';
 import { GRANT_MAX_MS } from '../../src/core/secret-sources.ts';
 import { MemoryBlobs, MemoryStorage } from '../../src/core/storage.ts';
 import type { TypingClient } from '../../src/core/typing.ts';
@@ -172,6 +173,20 @@ describe('a card posted for the first time', () => {
     const card = new Inbox(store, () => NOW, new MemoryBlobs()).postCard(self, { id: 'c1', agent: ' s1 ', title: ' q ' });
     for (const key of ['series', 'reassignedFrom', 'returnNotices']) assert.equal(key in card, false, key);
     assert.equal(JSON.stringify(store.get('cards', 'c1')), JSON.stringify({ id: 'c1', agent: 's1', token: '', kind: 'ask', title: 'q', priority: 'soon', pushed: true, deliver: 'stream', version: 1, createdAt: NOW, updatedAt: NOW, replies: [] }));
+  });
+});
+
+describe('the card the inbox makes of a post', () => {
+  it('has every field in one order, the empty ones too', () => {
+    const card = new Inbox(new MemoryStorage(), () => NOW, new MemoryBlobs()).postCard(self, { id: 'c1', agent: 's1', title: 'q' });
+    assert.deepEqual(Object.keys(card), ['id', 'agent', 'token', 'kind', 'title', 'text', 'recommendation', 'body', 'options', 'multiple', 'questions', 'approvals', 'dialog', 'screen', 'secret',
+      'secrets', 'privileged', 'otp', 'otpHolder', 'html', 'attachments', 'template', 'widgets', 'responses', 'priority', 'asked', 'status', 'expiresAt', 'rating', 'secretMaxAge', 'triage', 'pushback',
+      'history', 'broadcast', 'pushed', 'origin', 'from', 'tags', 'tagFrom', 'pullRequests', 'follows', 'followedBy', 'deliver', 'version', 'createdAt', 'updatedAt', 'closed', 'replies']);
+  });
+
+  it('names who holds the one-time code keys only when its body asks for a code', () => {
+    const otpKeys = { holder: 'this inbox' } as unknown as OtpKeyStore;
+    assert.equal(new Inbox(new MemoryStorage(), () => NOW, new MemoryBlobs(), { otpKeys }).postCard(self, { id: 'c1', agent: 's1', title: 'q' }).otpHolder, undefined);
   });
 });
 
