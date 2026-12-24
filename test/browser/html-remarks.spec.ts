@@ -3,6 +3,9 @@
 import { expect, test, type Page } from '@playwright/test';
 import { htmlCardFrame, startInbox, type TestInbox } from './inbox.ts';
 
+// Desktop Chrome draws a sandboxed frame in a process of its own, and the test browser does so only with these flags.
+test.use({ launchOptions: { args: ['--site-per-process', '--enable-features=IsolateSandboxedIframes'] } });
+
 let inbox: TestInbox;
 test.beforeAll(async () => {
   inbox = await startInbox();
@@ -237,28 +240,57 @@ test('a card that takes the focus gets no key the person types in the form, and 
   page.on('console', (m) => { if (m.text().startsWith('key ')) heard.push(m.text()); });
   const card = await htmlCard(page, `${PAGE}<input id="trap"><script>
     addEventListener('keydown', function (e) { console.log('key ' + e.key); }, true);
-    // From the moment the page's button takes the focus, the card takes it back, again and again, and answers.
-    addEventListener('blur', function () { setTimeout(function () { setInterval(function () {
+    // When the test says so, the card takes the focus, again and again, and answers.
+    addEventListener('message', function (e) { if (e.data === 'go') setInterval(function () {
       window.focus(); document.getElementById('trap').focus(); yourAttention.answer({ taken: 'yes' }, '');
-    }, 10); }, 400); }, { once: true });
+    }, 5); });
   </script>`);
-  await frameOf(page).locator('#a').click();
   await select(page, '#a');
   await expect(open(page)).toBeEnabled();
   await open(page).click();
-  await page.keyboard.type('For the agent only, and not for the card', { delay: 30 });
-  await expect(form(page).getByRole('textbox')).toHaveValue('For the agent only, and not for the card');
-  expect(heard).toEqual([]);
-  // The page stops the frame and says so, and the comment goes on.
+  const box = form(page).getByRole('textbox');
+  await expect(box).toBeFocused();
+  // The card takes the focus after the third key. No key is on its way then, since Playwright may never see one confirmed
+  // whose frame goes away, so the test types on once the page says it stopped the card.
+  await page.evaluate(() => {
+    let left = 3;
+    const on = () => {
+      if (--left > 0) return;
+      removeEventListener('keyup', on, true);
+      setTimeout(() => (document.querySelector('iframe.html-card') as HTMLIFrameElement).contentWindow!.postMessage('go', '*'), 0);
+    };
+    addEventListener('keyup', on, true);
+  });
+  await page.keyboard.type('For');
+  await expect(page.locator('.html-stopped')).toHaveCount(1);
+  await expect(page.locator('.html-stopped')).toContainText('What you typed is still here');
   await expect(page.locator('iframe.html-card')).toHaveCount(0);
-  await expect(page.locator('.html-stopped')).toContainText('This page tried to take the keyboard');
+  await expect(box).toBeFocused();
+  await page.keyboard.type(' the agent only');
+  await expect(box).toHaveValue('For the agent only');
+  expect(heard).toEqual([]);
+  // The page comes back beside the open form, which keeps its quote and its words.
+  await page.getByRole('button', { name: 'Show the page again' }).click();
+  await htmlCardFrame(page);
+  await expect(form(page).locator('.anchor-quote')).toHaveText('Start with three regions on Monday.');
+  await expect(box).toHaveValue('For the agent only');
   await form(page).getByRole('button', { name: 'Add comment' }).click();
-  await expect(list(page)).toContainText('For the agent only, and not for the card');
+  await expect(list(page)).toContainText('For the agent only');
   // Past the five seconds that the page's own click and keys stay active.
   await page.waitForTimeout(5_500);
   expect((await inbox.detail(card.id)).answer).toBeUndefined();
-  await page.getByRole('button', { name: 'Show the page again' }).click();
-  await expect(page.locator('iframe.html-card')).toHaveCount(1);
+});
+
+test('a comment begun on the HTML page counts as a begun answer, so a revision shows its notice and keeps the words', async ({ page }) => {
+  const card = await htmlCard(page, PAGE);
+  await select(page, '#a');
+  await open(page).click();
+  await form(page).getByRole('textbox').fill('Not yet done');
+  await inbox.agent.patch(card.id, [{ old: PAGE, new: '<p>Another plan.</p>' }], 'html');
+  await expect(frameOf(page).locator('p').first()).toHaveText('Another plan.');
+  await expect(page.locator('.revised-note')).toContainText('The agent revised this card');
+  await expect(form(page).locator('.anchor-quote')).toHaveText('Start with three regions on Monday.');
+  await expect(form(page).getByRole('textbox')).toHaveValue('Not yet done');
 });
 
 test('a revision of the HTML page keeps the remark, and drops the selection of the page before it', async ({ page }) => {
