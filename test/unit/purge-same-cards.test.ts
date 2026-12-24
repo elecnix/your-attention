@@ -1,4 +1,4 @@
-// The purge deletes the same cards as it did at commit 8826e734, before it kept a list of the files to delete.
+// The purge deletes the same cards as it did at commit 8826e734, before it listed the files of the cards it deletes.
 //
 // Each seed makes one store, and the fixture holds the cards that commit deleted from it, pass by pass. Never make the
 // fixture again from the code of today to turn this test green: a store that differs is a purge that deletes other cards.
@@ -133,7 +133,7 @@ function ranges(numbers: number[]): string {
 }
 
 describe('the purge of random stores', () => {
-  it('deletes the cards it deleted before it kept a list of files, in the same passes', async () => {
+  it('deletes the cards it deleted before it listed their files, in the same passes', async () => {
     const differ: string[] = [];
     for (const [seed, before] of Object.entries(DELETED)) {
       const now = await deleted(Number(seed));

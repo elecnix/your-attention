@@ -5672,8 +5672,9 @@ export class Inbox {
       }
       full = this.needsRoom(list);
     } finally {
-      // A storage that refuses the list leaves these files to the purge below, which is given them.
-      try { this.files.discardLater(forRoom); } catch { /* They are deleted below all the same. */ }
+      // When the storage refuses only the list, the purge below still deletes these files. When it also refuses another
+      // write of this pass before that, the pass stops, and no list has them.
+      try { this.files.discardLater(forRoom); } catch { /* The purge below is given them. */ }
     }
     // A pass that filled its batch leaves more to delete, due at once. One that left the storage full keeps the retry it
     // set as it started, and one that finished deletes the moment.

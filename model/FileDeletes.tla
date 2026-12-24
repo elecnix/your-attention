@@ -12,6 +12,10 @@
 \* Durable Object saves writes with no `await` between them together or not at all ("Write
 \* coalescing" in Cloudflare's Rules of Durable Objects).
 \*
+\* The model assumes that the storage refuses no write. The code can lose a file when it refuses to
+\* write the list and the file's delete fails too, or when it also refuses another write of a purge
+\* that makes room.
+\*
 \* With each constant TRUE, the model follows the code, apart from what the last list leaves out.
 \*   Reread      After its await, a call takes off the list only what it deleted. FALSE is the purge
 \*               from before sweeps added to the list: it wrote its own failures over the list, and
@@ -21,7 +25,6 @@
 \*   Checks      A purge leaves alone a file on the list that a record still lists, and takes it off.
 \*
 \* The model leaves out these things:
-\*   - Every write works. When the storage refuses the list, a file whose delete fails as well is lost.
 \*   - It never adds a file: no upload, no new card, and no id that a second card takes.
 \*   - Past a cap of 1,000 files, the code drops a file whose delete just failed.
 \*   - A stop during an upload or a refund leaves a file that no record or list has, and its charge.

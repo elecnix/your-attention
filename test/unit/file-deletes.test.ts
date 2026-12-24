@@ -132,14 +132,14 @@ describe('a storage that refuses one write', () => {
     });
   }
 
-  it('of an answer never leaves it with an image that is gone, or a charge for an image it does not keep', async () => {
+  for (const [what, handOver] of [['an answer', undefined], ['an answer that hands its card over', { to: 's2', note: 'yours' }]] as const) it(`of ${what} never leaves it with an image that is gone, or a charge for an image it does not keep`, async () => {
     let refused = 0;
     for (let at = 1; ; at++) {
       const s = setup();
       s.inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'q' });
       s.log.writes.length = 0;
       s.log.refuses = (_, n) => n === at;
-      const error = await s.inbox.answer('c1', { images: [image('one')] }).then(() => undefined, (e: Error) => e);
+      const error = await s.inbox.answer('c1', { images: [image('one')] }, handOver).then(() => undefined, (e: Error) => e);
       if (s.log.writes.length < at) break;
       s.log.refuses = () => false;
       refused++;
@@ -346,6 +346,18 @@ describe('a purge of many cards', () => {
     const inbox = s.start({ storageLimitBytes: 4_900 });
     assert.deepEqual(await inbox.purge(), { removed: 1 });
     assert.deepEqual(inbox.state().cards.map((c) => c.id).sort(), ['c2', 'c3', 'c4']);
+    // With room again, the pass leaves no retry behind.
+    assert.equal(s.records.get('meta', 'purge-continue'), undefined);
+  });
+
+  it('counts the files that wait from an earlier pass when it makes room, as they take room too', async () => {
+    const s = setup();
+    for (const id of ['c1', 'c2']) { await s.post(id, []); s.advance(1_000); }
+    // The free space takes the retry that a full pass notes, but not the list as well.
+    const limit = Math.ceil((s.records.bytes() + 40) / 0.8);
+    assert.deepEqual(await s.start({ storageLimitBytes: limit }).purge(), { removed: 0 });
+    s.records.put('meta', LIST, ['c0.0.0123456789ab', 'c0.1.0123456789ab', 'c0.2.0123456789ab']);
+    assert.deepEqual(await s.start({ storageLimitBytes: limit }).purge(), { removed: 1 });
   });
 
   it('is over once there is room, however many cards it could delete', async () => {
