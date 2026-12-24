@@ -260,7 +260,8 @@ test('the page hides a card that moves the focus twice a second and says why, an
   // A new version starts its own count.
   await inbox.agent.post({ id: 'keys', agent: 's-keys', title: 'Pick a colour', html: `${every(500)}<script>console.log('version 2');</script>`, priority: 'now' });
   await expect.poll(() => lines.filter((l) => l === 'shown .html-stopped').length, { timeout: 25_000 }).toBe(2);
-  expect(lines.slice(lines.indexOf('version 2')).filter((l) => l === 'shown .html-moved').length).toBe(9);
+  // The first version may take the focus once more while the second one loads, and that counts for the second.
+  expect([8, 9]).toContain(lines.slice(lines.indexOf('version 2')).filter((l) => l === 'shown .html-moved').length);
   await expect(message).toBeVisible();
 });
 
@@ -268,16 +269,22 @@ test('a card that takes the focus just after Enter on Show the page again gets n
   test.setTimeout(60_000);
   await sayWhenShown(page, '.html-stopped');
   const lines = consoleLines(page);
-  await inbox.agent.post({ id: 'keys', agent: 's-keys', title: 'Pick a colour', html: `${CARD}<input id=own><script>setTimeout(function () { setInterval(function () { document.getElementById('own').focus(); }, 5); }, 2000);</script>`, priority: 'now' });
+  await inbox.agent.post({ id: 'keys', agent: 's-keys', title: 'Pick a colour', html: `${CARD}<input id=own><script>addEventListener('keydown', function () { console.log('card keydown'); }); setTimeout(function () { setInterval(function () { document.getElementById('own').focus(); }, 5); }, 2000);</script>`, priority: 'now' });
   await inbox.open(page);
   await expect.poll(() => lines.includes('shown .html-stopped'), { timeout: 15_000 }).toBe(true);
   await expect(group(page)).toBeFocused();
   await page.keyboard.press('Tab');
   await page.keyboard.press('Enter');
+  await expect(page.locator('iframe.html-card')).toHaveCount(1);
+  // A mouse that moves over the card changes nothing.
+  const box = (await page.locator('iframe.html-card').boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   // The key may still count, so the first time hides the card, and the message is the one for the person's own keys.
   await expect.poll(() => lines.filter((l) => l === 'shown .html-stopped').length, { timeout: 10_000 }).toBe(2);
   await expect(page.getByRole('alert').filter({ hasText: 'The keyboard moved into this page without a click or the Tab key' })).toBeVisible();
   await expect(group(page)).toBeFocused();
+  await page.keyboard.press('Enter');
+  expect(lines).not.toContain('card keydown');
 });
 
 test('a card that the person showed again stays after they open another card and come back', async ({ page }) => {

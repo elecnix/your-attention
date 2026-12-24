@@ -79,6 +79,8 @@ export function useFrameFocus({ frameRef, card, drawn, lastGesture, activationMs
   React.useEffect(() => {
     let tabAt = -Infinity;
     let keyUntil = -Infinity;
+    // The same after the key that pressed Show the page again, which a mouse that moves over the frame doesn't end.
+    let shownUntil = -Infinity;
     let ends = null;
     // Whether the focus is in the frame since an arrival already judged. The window losing the focus then judges nothing.
     let inside = false;
@@ -90,7 +92,7 @@ export function useFrameFocus({ frameRef, card, drawn, lastGesture, activationMs
       const now = performance.now();
       const left = watch.current.lastGesture() + activationMs - now;
       // Tab may still be on its way into the frame, and the focus that leaves a page element for it runs this too.
-      if (frameRef.current) frameRef.current.inert = left > 0 && now - tabAt >= TAB_MS && (kept.current || now < keyUntil);
+      if (frameRef.current) frameRef.current.inert = left > 0 && now - tabAt >= TAB_MS && (kept.current || now < Math.max(keyUntil, shownUntil));
       if (ends !== null) { clearTimeout(ends); timers.delete(ends); ends = null; }
       if (left > 0) ends = later(() => { ends = null; guard(); }, left);
     };
@@ -111,7 +113,7 @@ export function useFrameFocus({ frameRef, card, drawn, lastGesture, activationMs
     };
     const inFrame = () => !!frameRef.current && document.activeElement === frameRef.current;
     // The group or the dialog that has the focus because the page moved it there. The person did not choose that place, so
-    // their keys don't belong to it. Only the page moves the focus to the group, after Show the page again too.
+    // their keys don't belong to it. Enter and Space do nothing on the group, so no key belongs to it either.
     let placed = null;
     const keeps = (el) => el !== placed && el !== placeRef.current && keepsKeys(el);
     // The card took a focus that no field had. The page takes it back, so a later click in the card is seen to arrive. The
@@ -143,7 +145,7 @@ export function useFrameFocus({ frameRef, card, drawn, lastGesture, activationMs
       inside = true;
       if (frameRef.current.inert) { stop(); return; }
       const now = performance.now();
-      if (now - tabAt < TAB_MS) { kept.current = false; keyUntil = -Infinity; guard(); watch.current.onMoved(false); return; }
+      if (now - tabAt < TAB_MS) { kept.current = false; keyUntil = shownUntil = -Infinity; guard(); watch.current.onMoved(false); return; }
       // The frame should be inert here. One that is not yet took the focus all the same.
       if (kept.current && watch.current.lastGesture() + activationMs > now) { stop(); return; }
       if (!navigator.userActivation?.isActive) { if (kept.current) stop(); else giveBack(true); return; }
@@ -177,8 +179,8 @@ export function useFrameFocus({ frameRef, card, drawn, lastGesture, activationMs
     };
     const on = {
       focusin: (e) => { if (e.target === frameRef.current) return; inside = false; tabAt = -Infinity; field.current = e.target;
-        // The key that pressed Show the page again may still count, so the frame that comes back waits for that.
-        if (kept.current && e.target === placeRef.current) keyUntil = watch.current.lastGesture() + activationMs;
+        // The focus is visible on the group after a key, not after a click or a tap on it.
+        if (kept.current && e.target === placeRef.current && e.target.matches(':focus-visible')) shownUntil = watch.current.lastGesture() + activationMs;
         if (e.target !== placed) { placed = null; watch.current.onMoved(false); } kept.current = keeps(e.target); setAway(isSensitive(e.target)); guard(); },
       // The focus moves on, or goes to nothing, which sends no focusin.
       focusout: () => { later(() => { if (!document.hasFocus()) return; kept.current = keeps(document.activeElement); if (!isSensitive(document.activeElement)) setAway(false); guard(); }, 0); },
@@ -201,7 +203,7 @@ export function useFrameFocus({ frameRef, card, drawn, lastGesture, activationMs
       pointermove: (e) => { if (overFrame(e)) { keyUntil = -Infinity; guard(); } },
       pointerdown: (e) => {
         if (!e.isTrusted || !overFrame(e)) { later(guard, 0); return; }
-        keyUntil = -Infinity;
+        keyUntil = shownUntil = -Infinity;
         document.activeElement?.blur?.();
         kept.current = false;
         guard();
