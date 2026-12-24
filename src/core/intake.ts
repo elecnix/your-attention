@@ -1,10 +1,12 @@
 // Intake turns what an agent sends for a card into the content the inbox stores: its body, with the record of the
-// template and widgets behind it, its tags, and the history of what it said before. It is pure, so a caller reads the
-// stored card, the catalog and the tag rules, and stores the result itself. The body and the tags are two calls, because
-// the inbox checks the drafted body and the attachments before it checks a tag.
+// template and widgets behind it, its attachments, its tags, and the history of what it said before. It is pure, so a
+// caller reads the stored card, the catalog and the tag rules, and stores the result itself. Each part is a call of its
+// own, because the inbox checks the drafted body between them, and a post with two faults hears of the first.
+import { ATTACHMENT_TYPES, statedAttachmentType } from './attachment-type.ts';
+import { attachmentName, checkAttachmentCount, cleanName, refAttachment, typeFromName } from './attachments.ts';
 import { InboxError } from './errors.ts';
-import { checkTagSide, keptTagFrom, mergeDefaultTags, ownTags, PRIORITY_TAG, priorityTagMessage } from './tags.ts';
-import type { Card, CardVersion, NewCard, Template } from './types.ts';
+import { checkTagSide, keptTagFrom, mergeDefaultTags, PRIORITY_TAG, priorityTagMessage, tagObject } from './tags.ts';
+import type { Attachment, Card, CardVersion, NewAttachment, NewCard, Template } from './types.ts';
 import { distinctWidgets, expandWidgets, fill, type WidgetSource } from './widgets.ts';
 
 /** The saved parts a body may name. `template` throws for an unknown name, and `widget` for an unknown name or version. */
@@ -52,6 +54,32 @@ function fillTemplate(asked: NonNullable<NewCard['template']>, catalog: Catalog)
   return { body: fill(v.source, asked.vars ?? {}), template: { name: t.name, version: v.version } };
 }
 
+/** The attachments a card stores. A request without a list keeps the ones the card has. `uploaded` holds the ids of the
+ * files this request just stored.
+ *
+ * An entry is an https address, or a `ref` to a file. A ref may name only a file the card has now, which comes back as
+ * the card stores it, or one of `uploaded`. */
+export function draftAttachments(sent: NewCard['attachments'], stored: Attachment[] | undefined, uploaded: ReadonlySet<string> | undefined): Attachment[] | undefined {
+  if (sent !== undefined) checkAttachmentCount(sent);
+  const next = sent?.map((f, i) => draftAttachment(f, `attachment ${i + 1}`, stored, uploaded)) ?? stored;
+  return next?.length ? next : undefined;
+}
+
+function draftAttachment(f: NewAttachment, at: string, stored: Attachment[] | undefined, uploaded: ReadonlySet<string> | undefined): Attachment {
+  if (!f || typeof f !== 'object') throw new InboxError(400, `${at}: must be an object with src`);
+  if (f.ref) return refAttachment(f.ref, at, stored, uploaded);
+  const src = String(f.src ?? '');
+  if (!/^https:\/\//.test(src)) throw new InboxError(400, `${at}: src must be an https URL, or a data: URL posted through postCardWithFiles`);
+  // A stated type is what the person will see the file as, so it is one the page draws: a picture, or a PDF.
+  const stated = f.type === undefined ? undefined : statedAttachmentType(f.type);
+  if (f.type !== undefined && !stated) throw new InboxError(400, `${at}: type must be ${[...ATTACHMENT_TYPES].join(', ')}, and the name or the address decides any other type`);
+  let last: string;
+  try { last = attachmentName(src); } catch { throw new InboxError(400, `${at}: src is not a valid URL`); }
+  const name = cleanName(f.name) || last;
+  // A type the agent stated wins over the name, and a name with a known extension decides any other type.
+  return { url: src, name, type: stated ?? typeFromName(name), alt: f.alt ? String(f.alt).slice(0, 300) : undefined };
+}
+
 /** What the inbox holds an agent's post to: the agent's default tags, by value, the most characters a tag key or value
  * may have, and the card's level, which the refusal of a priority tag names. */
 export interface TagRules {
@@ -68,7 +96,7 @@ export interface TagRules {
  * says how soon it needs an answer. A patch, and a card outside the rules, keep the tags they send. Any revision keeps
  * the record of who set a tag for the keys the card still has. */
 export function draftTags(request: { kind: RequestKind; tags: NewCard['tags'] }, stored: Pick<Card, 'tagFrom'> | undefined, rules: TagRules | undefined): Pick<Card, 'tags' | 'tagFrom'> {
-  const tags = request.kind === 'patch' || !rules ? request.tags : underRules(ownTags(request.tags), rules);
+  const tags = request.kind === 'patch' || !rules ? request.tags : underRules(request.tags === undefined || request.tags === null ? undefined : tagObject(request.tags), rules);
   return { tags, tagFrom: keptTagFrom(stored?.tagFrom, tags) };
 }
 

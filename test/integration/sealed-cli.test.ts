@@ -10,6 +10,7 @@ import { after, before, test } from 'node:test';
 import { KEY_LEFT_OUT, KEY_MISSING, LOGIN_ARGV, OPEN_SEALED } from '../../src/inbox-key.ts';
 import { InboxApi } from '../../src/tui/api.ts';
 import { sealedStub, type SealedStub } from '../sealed-stub.ts';
+import { fakeBrowser } from './fake-browser.ts';
 import { ROOT, runCli, runCliWithInput, start, until, type Harness } from './harness.ts';
 
 const KEY = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url');
@@ -302,30 +303,32 @@ test('the terminal client keeps its socket through a lock, opens the inbox on th
 });
 
 test('open launches the browser without the key, and names the way to the key for a sealed inbox only', { skip: process.platform === 'win32' ? 'the launcher there is explorer, which a test cannot stand in for on PATH' : false }, async () => {
-  // A launcher on PATH that writes down its arguments, in place of the browser.
+  // A launcher on PATH that writes down its arguments and follows the address, in place of the browser.
   const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-open-'));
-  const record = path.join(bin, 'args');
-  for (const name of ['xdg-open', 'open']) fs.writeFileSync(path.join(bin, name), `#!/bin/sh\nprintf '%s\\n' "$@" >> '${record}'\n`, { mode: 0o755 });
+  const browser = fakeBrowser(bin);
   const plain = await sealedStub({ key: KEY, sealed: false, upstream: h.server.url });
   const sealedMachine = machine({ 'owner.json': { url: stub.url, token: h.server.ownerToken, key: KEY } });
   const plainMachine = machine({ 'owner.json': { url: plain.url, token: h.server.ownerToken } });
   const open = (m: ReturnType<typeof machine>) => runCli({ ...m.env, PATH: `${bin}${path.delimiter}${process.env['PATH'] ?? ''}` }, 'open');
-  const launched = async (): Promise<string> => {
-    const text = await until(() => (fs.existsSync(record) ? fs.readFileSync(record, 'utf8') : undefined), 10_000, 'the launcher');
-    fs.rmSync(record);
-    return text;
+  /** What the launcher received, and the address its browser reached. */
+  const launched = async (): Promise<{ args: string; reached: string }> => {
+    const reached = await until(browser.reached, 10_000, 'the launcher');
+    const args = browser.args() ?? '';
+    browser.forget();
+    assert.doesNotMatch(args, /signin=/, 'the sign-in code is in the arguments of the opener');
+    return { args, reached };
   };
   try {
     const s = await open(sealedMachine);
     assert.equal(s.code, 0, s.stderr);
-    const args = await launched();
-    assert.match(args, /#signin=/);
-    assert.doesNotMatch(args, /k=/, 'the key stays out of the launcher\'s arguments');
+    const { args, reached } = await launched();
+    assert.match(reached, /#signin=/);
+    assert.doesNotMatch(`${args}${reached}`, /k=/, 'the key stays out of the launcher\'s arguments and of the address');
     assert.equal(s.stdout.split('\n').filter((l) => l === OPEN_SEALED).length, 1);
     assert.equal(`${s.stdout}${s.stderr}`.includes(KEY), false);
     const p = await open(plainMachine);
     assert.equal(p.code, 0, p.stderr);
-    assert.match(await launched(), /#signin=/);
+    assert.match((await launched()).reached, /#signin=/);
     assert.equal(`${p.stdout}${p.stderr}`.includes(OPEN_SEALED), false, 'an inbox that is not sealed gets no such line');
   } finally {
     sealedMachine.done();
