@@ -56,7 +56,8 @@ const wanted = new Map();
  * a click meant for the card only gave the focus back to the page. `onMoved` runs with true when the page takes the focus
  * back from a card that stays, and with false when the focus may be in the card or moves on to another element. The result
  * says whether the page stopped this version of the card, whether that was for taking the focus again and again, whether the
- * focus then went back to an Approve toggle, and whether the page put the card away while a sensitive field has the focus.
+ * focus then went back to an Approve toggle, whether the page put the card away while a sensitive field has the focus, and
+ * whether a card that it stopped comes back by itself.
  * Each card needs its own instance, which its `key` gives.
  */
 export function useFrameFocus({ frameRef, card, drawn, lastGesture, activationMs, placeRef, onReturn, onMoved }) {
@@ -65,6 +66,10 @@ export function useFrameFocus({ frameRef, card, drawn, lastGesture, activationMs
   const [onApprove, setOnApprove] = React.useState(false);
   // Whether the page stopped the card because it took the focus again and again.
   const [often, setOften] = React.useState(false);
+  // Whether the page brings the stopped card back by itself, and when the person last pressed Show the page again. A press
+  // allows it once.
+  const [returning, setReturning] = React.useState(false);
+  const pressed = React.useRef(-Infinity);
   const [away, setAway] = React.useState(() => isSensitive(document.activeElement));
   // The page's element that last had the focus, and whether the person's keys belong to it until the focus moves on.
   const field = React.useRef(keepsKeys(document.activeElement) ? document.activeElement : null);
@@ -75,7 +80,7 @@ export function useFrameFocus({ frameRef, card, drawn, lastGesture, activationMs
   const mounted = drawn && !halted && !away;
   const watch = React.useRef(null);
   const guardFrame = React.useRef(null);
-  watch.current = { lastGesture, onReturn, onMoved, version: card.version };
+  watch.current = { lastGesture, onReturn, onMoved, version: card.version, closed: !!card.closed };
   React.useEffect(() => {
     let tabAt = -Infinity;
     let keyUntil = -Infinity;
@@ -100,6 +105,23 @@ export function useFrameFocus({ frameRef, card, drawn, lastGesture, activationMs
     let backs = [];
     let alone = [];
     let aloneOf = null;
+    // A card may take the focus just after the key that pressed Show the page again, as one does that focuses its first field
+    // once it has loaded. The page stops it then, and brings it back when the person's last key or click no longer counts.
+    // It does that once for each press, and not when the person moved on, or when the card changed or closed meanwhile.
+    let waiting = null;
+    const endWait = () => { waiting = null; setReturning(false); };
+    const comeBack = () => {
+      if (!waiting) return;
+      const { version, closed } = watch.current;
+      if (waiting.version !== version || waiting.closed !== closed) { endWait(); return; }
+      // The window's focus event runs this again.
+      if (!document.hasFocus()) return;
+      // A click in the card counts as the person's own only once the time since the card took the focus is over as well.
+      const left = Math.max(watch.current.lastGesture(), focusTaken(card.id).at) + activationMs - performance.now();
+      if (left > 0) { later(comeBack, left); return; }
+      endWait();
+      setStopped(null);
+    };
     const stop = (again = false) => {
       inside = false;
       backs = [];
@@ -110,6 +132,11 @@ export function useFrameFocus({ frameRef, card, drawn, lastGesture, activationMs
       setOnApprove(kept.current && isApprove(field.current));
       setOften(again);
       setStopped(watch.current.version);
+      const { version, closed } = watch.current;
+      waiting = !kept.current && performance.now() < Math.min(shownUntil, pressed.current + activationMs) ? { version, closed } : null;
+      pressed.current = -Infinity;
+      setReturning(!!waiting);
+      comeBack();
     };
     const inFrame = () => !!frameRef.current && document.activeElement === frameRef.current;
     // The group or the dialog that has the focus because the page moved it there. The person did not choose that place, so
@@ -179,13 +206,14 @@ export function useFrameFocus({ frameRef, card, drawn, lastGesture, activationMs
     };
     const on = {
       focusin: (e) => { if (e.target === frameRef.current) return; inside = false; tabAt = -Infinity; field.current = e.target;
+        if (waiting && e.target !== placeRef.current) endWait();
         // The focus is visible on the group after a key, not after a click or a tap on it.
         if (kept.current && e.target === placeRef.current && e.target.matches(':focus-visible')) shownUntil = watch.current.lastGesture() + activationMs;
         if (e.target !== placed) { placed = null; watch.current.onMoved(false); } kept.current = keeps(e.target); setAway(isSensitive(e.target)); guard(); },
       // The focus moves on, or goes to nothing, which sends no focusin.
       focusout: () => { later(() => { if (!document.hasFocus()) return; kept.current = keeps(document.activeElement); if (!isSensitive(document.activeElement)) setAway(false); guard(); }, 0); },
       // A window that gets the focus back may still have it in the frame, and nothing arrived there then.
-      focus: (e) => { if (e.target !== window || inFrame()) return; inside = false; release(); },
+      focus: (e) => { if (e.target !== window || inFrame()) return; inside = false; release(); comeBack(); },
       blur: (e) => { if (e.target === window) arrived(); },
       keydown: (e) => {
         if (!e.isTrusted) return;
@@ -226,5 +254,5 @@ export function useFrameFocus({ frameRef, card, drawn, lastGesture, activationMs
     const from = restore.current && field.current?.isConnected ? field.current : null;
     (from && takesFocusBack(from) ? from : safePlace(placeRef.current))?.focus({ preventScroll: true });
   }, [halted]);
-  return { halted, often, onApprove, away, showAgain: () => { wanted.set(card.id, card.version); setStopped(null); } };
+  return { halted, often, onApprove, away, returning, showAgain: () => { pressed.current = performance.now(); wanted.set(card.id, card.version); setStopped(null); } };
 }
