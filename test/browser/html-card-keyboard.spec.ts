@@ -229,6 +229,7 @@ test('the group around the card gets the focus after the page stops a card that 
   // Five times within a second hides it again, although the person asked to see it.
   await page.getByRole('button', { name: 'Show the page again' }).click();
   await expect.poll(() => lines.filter((l) => l === 'shown .html-stopped').length, { timeout: 15_000 }).toBe(2);
+  await expect(page.getByRole('alert').filter({ hasText: HID })).toBeVisible();
 });
 
 /** A card that moves the focus to its input every `ms`, from eight seconds after it loads. */
@@ -236,13 +237,14 @@ const every = (ms: number) => `${CARD}<input id=own><script>setTimeout(function 
 
 const HID = 'This card kept taking the keyboard, so the inbox hid it. What you typed is still here. To use the page, show it again and press Tab.';
 
-test('the page hides a card that moves the focus three times a second and says why, and once shown again the card stays', async ({ page }) => {
-  test.setTimeout(90_000);
+test('the page hides a card that moves the focus twice a second and says why, and once shown again that version stays', async ({ page }) => {
+  test.setTimeout(120_000);
   for (const shown of ['.html-stopped', '.html-moved']) await sayWhenShown(page, shown);
-  const lines = await openUntouched(page, every(330));
+  const lines = await openUntouched(page, every(500));
   await expect.poll(() => lines.includes('shown .html-stopped'), { timeout: 20_000 }).toBe(true);
   const said = lines.filter((l) => l === 'shown .html-moved').length;
-  expect(said).toBeLessThan(10);
+  // The tenth time hides the card. Five within a second would have hidden it sooner.
+  expect(said).toBe(9);
   await page.waitForTimeout(2_000);
   expect(lines.filter((l) => l === 'shown .html-moved').length).toBe(said);
   await expect(group(page)).toBeFocused();
@@ -253,15 +255,51 @@ test('the page hides a card that moves the focus three times a second and says w
   await page.keyboard.press('Tab');
   await page.keyboard.press('Enter');
   await expect(page.locator('iframe.html-card')).toHaveCount(1);
-  await expect.poll(() => lines.filter((l) => l === 'shown .html-moved').length, { timeout: 25_000 }).toBeGreaterThan(said + 20);
+  await expect.poll(() => lines.filter((l) => l === 'shown .html-moved').length, { timeout: 25_000 }).toBeGreaterThan(said + 12);
+  expect(lines.filter((l) => l === 'shown .html-stopped').length).toBe(1);
+  // A new version starts its own count.
+  await inbox.agent.post({ id: 'keys', agent: 's-keys', title: 'Pick a colour', html: `${every(500)}<script>console.log('version 2');</script>`, priority: 'now' });
+  await expect.poll(() => lines.filter((l) => l === 'shown .html-stopped').length, { timeout: 25_000 }).toBe(2);
+  expect(lines.slice(lines.indexOf('version 2')).filter((l) => l === 'shown .html-moved').length).toBe(9);
+  await expect(message).toBeVisible();
+});
+
+test('a card that takes the focus just after Enter on Show the page again gets none of the person\'s keys', async ({ page }) => {
+  test.setTimeout(60_000);
+  await sayWhenShown(page, '.html-stopped');
+  const lines = consoleLines(page);
+  await inbox.agent.post({ id: 'keys', agent: 's-keys', title: 'Pick a colour', html: `${CARD}<input id=own><script>setTimeout(function () { setInterval(function () { document.getElementById('own').focus(); }, 5); }, 2000);</script>`, priority: 'now' });
+  await inbox.open(page);
+  await expect.poll(() => lines.includes('shown .html-stopped'), { timeout: 15_000 }).toBe(true);
+  await expect(group(page)).toBeFocused();
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Enter');
+  // The key may still count, so the first time hides the card, and the message is the one for the person's own keys.
+  await expect.poll(() => lines.filter((l) => l === 'shown .html-stopped').length, { timeout: 10_000 }).toBe(2);
+  await expect(page.getByRole('alert').filter({ hasText: 'The keyboard moved into this page without a click or the Tab key' })).toBeVisible();
+  await expect(group(page)).toBeFocused();
+});
+
+test('a card that the person showed again stays after they open another card and come back', async ({ page }) => {
+  test.setTimeout(90_000);
+  for (const shown of ['.html-stopped', '.html-moved']) await sayWhenShown(page, shown);
+  const lines = await openUntouched(page, every(500));
+  await expect.poll(() => lines.includes('shown .html-stopped'), { timeout: 20_000 }).toBe(true);
+  await page.getByRole('button', { name: 'Show the page again' }).click();
+  await page.locator('.q', { hasText: 'Another card' }).click();
+  await expect(page.locator('iframe.html-card')).toHaveCount(0);
+  await page.locator('.q', { hasText: 'Pick a colour' }).click();
+  await htmlCardFrame(page);
+  const said = lines.filter((l) => l === 'shown .html-moved').length;
+  await expect.poll(() => lines.filter((l) => l === 'shown .html-moved').length, { timeout: 25_000 }).toBeGreaterThan(said + 12);
   expect(lines.filter((l) => l === 'shown .html-stopped').length).toBe(1);
 });
 
-test('what the person typed in a card is there again after the page hid the card for taking the focus three times a second', async ({ page }) => {
+test('what the person typed in a card is there again after the page hid the card for taking the focus twice a second', async ({ page }) => {
   test.setTimeout(60_000);
   await sayWhenShown(page, '.html-stopped');
   // The card starts six seconds after the focus leaves it, when the person's click on the page no longer counts.
-  const lines = await openUntouched(page, `${CARD}<input id=mine name=mine><input id=own><script>addEventListener('blur', function () { setTimeout(function () { setInterval(function () { document.getElementById('own').focus(); }, 330); }, 6000); }, { once: true });</script>`);
+  const lines = await openUntouched(page, `${CARD}<input id=mine name=mine><input id=own><script>addEventListener('blur', function () { setTimeout(function () { setInterval(function () { document.getElementById('own').focus(); }, 500); }, 6000); }, { once: true });</script>`);
   const mine = page.frameLocator('iframe.html-card').locator('#mine');
   await mine.click();
   await page.keyboard.type('the blue one');
@@ -284,25 +322,43 @@ test('a card that moves the focus every four seconds stays', async ({ page }) =>
 
 /** The card says on the console that a click arrived in it, since a test that asks the page would activate it. */
 const CLICKED = `${CARD}<p id=text>Read me.</p><script>addEventListener('click', function () { console.log('card click'); });</script>`;
-for (const [what, where] of [['back and forth between the card and the page', 'both'], ['again and again in a card that took the focus once', 'card']] as const) {
-  test(`a person who clicks ${what} keeps the card`, async ({ page }) => {
-    test.setTimeout(75_000);
-    await sayWhenShown(page, '.html-stopped');
-    const lines = await openUntouched(page, `${CLICKED}<input id=own><script>setTimeout(function () { document.getElementById('own').focus(); }, 8000);</script>`);
-    const inCard = await centre(page.frameLocator('iframe.html-card').locator('#text'));
-    const onPage = await centre(page.locator('.focus-card .card-title'));
-    await expect.poll(() => lines.includes('card focus own'), { timeout: 15_000 }).toBe(true);
-    // Twelve rounds in 24 seconds, which is more than the limit and less than its time.
-    for (let i = 0; i < 12; i++) {
-      if (where === 'both') await page.mouse.click(onPage.x, onPage.y);
-      await page.waitForTimeout(1_000);
-      await page.mouse.click(inCard.x, inCard.y);
-      await page.waitForTimeout(1_000);
-    }
-    expect(lines.filter((l) => l === 'card click').length).toBe(12);
-    expect(lines).not.toContain('shown .html-stopped');
-  });
-}
+test('a person who clicks back and forth between the card and the page keeps the card', async ({ page }) => {
+  test.setTimeout(75_000);
+  await sayWhenShown(page, '.html-stopped');
+  const lines = await openUntouched(page, `${CLICKED}<input id=own><script>setTimeout(function () { document.getElementById('own').focus(); }, 8000);</script>`);
+  const inCard = await centre(page.frameLocator('iframe.html-card').locator('#text'));
+  const onPage = await centre(page.locator('.focus-card .card-title'));
+  await expect.poll(() => lines.includes('card focus own'), { timeout: 15_000 }).toBe(true);
+  // Twelve rounds in 24 seconds, which is more than the limit and less than its time.
+  for (let i = 0; i < 12; i++) {
+    await page.mouse.click(onPage.x, onPage.y);
+    await page.waitForTimeout(1_000);
+    await page.mouse.click(inCard.x, inCard.y);
+    await page.waitForTimeout(1_000);
+  }
+  expect(lines.filter((l) => l === 'card click').length).toBe(12);
+  expect(lines).not.toContain('shown .html-stopped');
+});
+
+test('a person who clicks again and again in a card revised just after the page hid it keeps the card', async ({ page }) => {
+  test.setTimeout(60_000);
+  for (const shown of ['.html-stopped', '.html-moved']) await sayWhenShown(page, shown);
+  const lines = await openUntouched(page, `${CARD}<input id=own><script>setTimeout(function () { setInterval(function () { document.getElementById('own').focus(); }, 5); }, 8000);</script>`);
+  await expect.poll(() => lines.includes('shown .html-stopped'), { timeout: 15_000 }).toBe(true);
+  await inbox.agent.post({ id: 'keys', agent: 's-keys', title: 'Pick a colour', html: CLICKED, priority: 'now' });
+  await htmlCardFrame(page);
+  const at = await centre(page.frameLocator('iframe.html-card').locator('#text'));
+  const from = lines.length;
+  // The card took the focus less than five seconds before, so the page still takes it back after each click.
+  for (let i = 0; i < 12; i++) {
+    await page.mouse.click(at.x, at.y);
+    await page.waitForTimeout(1_200);
+  }
+  const since = lines.slice(from);
+  expect(since.filter((l) => l === 'card click').length).toBe(12);
+  expect(since.filter((l) => l === 'shown .html-moved').length).toBeGreaterThanOrEqual(10);
+  expect(since).not.toContain('shown .html-stopped');
+});
 
 test('the comment box keeps the person\'s keys when a card revised while they rest there moves the focus', async ({ page }) => {
   await sayWhenShown(page, '.html-stopped');

@@ -46,6 +46,8 @@ const AGAIN_MS = 1000;
  * may get there as well, so once they show the card again, this limit is off for that version. */
 const SLOW = 10;
 const SLOW_MS = 30_000;
+/** For each card, the version that the person asked to see again. Every frame of the card shares it, as with `takes`. */
+const wanted = new Map();
 
 /**
  * Watch the focus for one card's frame. `lastGesture` gives the time of the page's own last gesture, whose activation
@@ -63,8 +65,6 @@ export function useFrameFocus({ frameRef, card, drawn, lastGesture, activationMs
   const [onApprove, setOnApprove] = React.useState(false);
   // Whether the page stopped the card because it took the focus again and again.
   const [often, setOften] = React.useState(false);
-  // The version that the person asked to see again.
-  const wanted = React.useRef(null);
   const [away, setAway] = React.useState(() => isSensitive(document.activeElement));
   // The page's element that last had the focus, and whether the person's keys belong to it until the focus moves on.
   const field = React.useRef(keepsKeys(document.activeElement) ? document.activeElement : null);
@@ -97,6 +97,7 @@ export function useFrameFocus({ frameRef, card, drawn, lastGesture, activationMs
     guardFrame.current = guard;
     let backs = [];
     let alone = [];
+    let aloneOf = null;
     const stop = (again = false) => {
       inside = false;
       backs = [];
@@ -110,17 +111,19 @@ export function useFrameFocus({ frameRef, card, drawn, lastGesture, activationMs
     };
     const inFrame = () => !!frameRef.current && document.activeElement === frameRef.current;
     // The group or the dialog that has the focus because the page moved it there. The person did not choose that place, so
-    // their keys don't belong to it.
+    // their keys don't belong to it. Only the page moves the focus to the group, after Show the page again too.
     let placed = null;
-    const keeps = (el) => el !== placed && keepsKeys(el);
+    const keeps = (el) => el !== placed && el !== placeRef.current && keepsKeys(el);
     // The card took a focus that no field had. The page takes it back, so a later click in the card is seen to arrive. The
     // group around the frame gets it, so the next Tab goes into the card.
     // One that takes it again and again would keep the page busy with that, so the page stops it.
     const giveBack = (byItself) => {
       const now = performance.now();
       backs = [...backs.filter((t) => now - t < AGAIN_MS), now];
+      const { version } = watch.current;
+      if (aloneOf !== version) { alone = []; aloneOf = version; }
       if (byItself) alone = [...alone.filter((t) => now - t < SLOW_MS), now];
-      if (backs.length >= AGAIN || (alone.length >= SLOW && wanted.current !== watch.current.version)) { stop(true); return; }
+      if (backs.length >= AGAIN || (alone.length >= SLOW && wanted.get(card.id) !== version)) { stop(true); return; }
       takes.set(card.id, { at: focusTaken(card.id).at, held: true });
       later(() => { if (inFrame()) {
         frameRef.current.blur();
@@ -173,7 +176,10 @@ export function useFrameFocus({ frameRef, card, drawn, lastGesture, activationMs
       return e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
     };
     const on = {
-      focusin: (e) => { if (e.target === frameRef.current) return; inside = false; tabAt = -Infinity; field.current = e.target; if (e.target !== placed) { placed = null; watch.current.onMoved(false); } kept.current = keeps(e.target); setAway(isSensitive(e.target)); guard(); },
+      focusin: (e) => { if (e.target === frameRef.current) return; inside = false; tabAt = -Infinity; field.current = e.target;
+        // The key that pressed Show the page again may still count, so the frame that comes back waits for that.
+        if (kept.current && e.target === placeRef.current) keyUntil = watch.current.lastGesture() + activationMs;
+        if (e.target !== placed) { placed = null; watch.current.onMoved(false); } kept.current = keeps(e.target); setAway(isSensitive(e.target)); guard(); },
       // The focus moves on, or goes to nothing, which sends no focusin.
       focusout: () => { later(() => { if (!document.hasFocus()) return; kept.current = keeps(document.activeElement); if (!isSensitive(document.activeElement)) setAway(false); guard(); }, 0); },
       // A window that gets the focus back may still have it in the frame, and nothing arrived there then.
@@ -218,5 +224,5 @@ export function useFrameFocus({ frameRef, card, drawn, lastGesture, activationMs
     const from = restore.current && field.current?.isConnected ? field.current : null;
     (from && takesFocusBack(from) ? from : safePlace(placeRef.current))?.focus({ preventScroll: true });
   }, [halted]);
-  return { halted, often, onApprove, away, showAgain: () => { wanted.current = card.version; setStopped(null); } };
+  return { halted, often, onApprove, away, showAgain: () => { wanted.set(card.id, card.version); setStopped(null); } };
 }
