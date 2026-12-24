@@ -90,13 +90,27 @@ test('a page without Web Crypto, as on a plain-HTTP address from another machine
   await page.addInitScript(() => { Object.defineProperty(Crypto.prototype, 'subtle', { get: () => undefined }); });
   await signIn(page);
   expect(await page.evaluate(() => window.isSecureContext && !crypto.subtle)).toBe(true);
-  // A slow phone takes seconds: with the CPU four times slower, the page says how far the check got.
-  const cdp = await page.context().newCDPSession(page);
-  await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
+  // A phone takes seconds to derive the key here, and the page must show how far it got meanwhile. So record the
+  // percentage on screen at each frame the page draws: a derivation that never yields to the page leaves at most the final 100%.
   await page.getByLabel('PIN').fill('2468');
+  await page.evaluate(() => {
+    const drawn: number[] = [];
+    (window as { drawn?: number[] }).drawn = drawn;
+    const frame = () => {
+      const shown = /Checking the PIN on this device: (\d+)%/.exec(document.querySelector('[role="status"]')?.textContent ?? '')?.[1];
+      if (shown !== undefined && Number(shown) !== drawn.at(-1)) drawn.push(Number(shown));
+      requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+  });
+  // The derivation takes as long as the machine needs, so wait for the request that carries the key it made.
+  const sent = page.waitForRequest((r) => r.url().endsWith('/v1/unlock'));
   await page.getByRole('button', { name: 'Unlock' }).click();
-  await expect(page.getByRole('status')).toContainText(/Checking the PIN on this device: \d+%/);
-  await expect(page.locator('.bar .pill.on')).toBeVisible({ timeout: 30_000 });
+  await sent;
+  await expect(page.locator('.bar .pill.on')).toBeVisible();
+  const drawn = await page.evaluate(() => (window as { drawn?: number[] }).drawn!);
+  expect(drawn.length).toBeGreaterThanOrEqual(3);
+  expect(drawn).toEqual([...drawn].sort((x, y) => x - y));
 });
 
 test('wrong PINs lock the screen and say how long to wait', async ({ page }) => {
