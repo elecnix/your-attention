@@ -265,8 +265,16 @@ test('the page hides a card that moves the focus twice a second and says why, an
   await expect(message).toBeVisible();
 });
 
-/** A card that takes the focus once, this many milliseconds after its load event. */
-const takesOnce = (ms: number, text = '') => `${CARD}<p>${text}</p><input id=own><script>addEventListener('keydown', function () { console.log('card keydown'); }); addEventListener('load', function () { setTimeout(function () { document.getElementById('own').focus(); }, ${ms}); });</script>`;
+/**
+ * A card that takes the focus once, from this many milliseconds after its load event. A frame that just came may do nothing
+ * on `focus()`, so the card tries again until its input gets the focus event, and never after that.
+ */
+const takesOnce = (ms: number, text = '') => `${CARD}<p>${text}</p><input id=own><script>addEventListener('keydown', function () { console.log('card keydown'); });
+addEventListener('load', function () {
+  var own = document.getElementById('own'), taken = false;
+  own.addEventListener('focus', function () { taken = true; });
+  setTimeout(function take() { own.blur(); own.focus(); setTimeout(function () { if (!taken) take(); }, 50); }, ${ms});
+});</script>`;
 const again = (page: Page) => page.getByRole('button', { name: 'Show the page again' });
 const count = (lines: string[], line: string) => lines.filter((l) => l === line).length;
 /** The page says on the console which of its elements gets the focus, since a test that asks the page would activate it. */
@@ -290,7 +298,9 @@ async function comesBackOnce(page: Page, lines: string[]) {
   expect(lines.filter((l) => l.startsWith('page focus')).at(-1)).toBe('page focus html-page');
   const frames = count(lines, 'shown iframe.html-card');
   const moved = count(lines, 'shown .html-moved');
-  await expect.poll(() => count(lines, 'shown .html-moved'), { timeout: 12_000 }).toBe(moved + 1);
+  await expect.poll(() => count(lines, 'shown iframe.html-card'), { timeout: 12_000 }).toBe(frames + 1);
+  // The card takes the focus again, and the page takes it back without hiding the card.
+  await expect.poll(() => count(lines, 'shown .html-moved'), { timeout: 10_000 }).toBe(moved + 1);
   await page.waitForTimeout(3_000);
   await expect(page.locator('iframe.html-card')).toHaveCount(1);
   await expect(group(page)).toBeFocused();
