@@ -1994,10 +1994,11 @@ export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, onForward
       const comment = String(e.data.comment || '').trim();
       gestured('an answer').then((ok) => {
         if (!ok) return;
+        const sent = store.get(draftKey);
         // An answer from the card's own button carries the comment from the page's box too. The comment stays this device's
         // draft until the inbox takes the answer.
         onAnswer(values, [comment, commentRef.current.trim()].filter(Boolean).join('\n'), { fromFrame: true })
-          .then((done) => { if (done) store.del(draftKey); }, () => {});
+          .then((done) => { if (done && store.get(draftKey) === sent) store.del(draftKey); }, () => {});
       });
     };
     window.addEventListener('message', listen);
@@ -2023,7 +2024,7 @@ export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, onForward
     moved > 0 && !halted && !away && h('p', { key: `moved-${moved}`, className: 'muted html-moved', role: 'status' }, 'The keyboard is back on the page, not in the card. Press Tab to go into the card, or use Send answer below.'),
     h('label', null, 'Comment', h('textarea', { rows: 3, value: comment, placeholder: 'Anything to add?', onChange: (e) => { setComment(e.target.value); store.set(draftKey, e.target.value); draftsChanged(); } })),
     h('div', { className: 'html-answer-actions' },
-      h('button', { type: 'button', className: 'btn primary', onClick: async () => { setRefused(false); if (await onAnswer(await collect(), comment.trim())) store.del(draftKey); } }, 'Send answer'),
+      h('button', { type: 'button', className: 'btn primary', onClick: async () => { setRefused(false); const sent = store.get(draftKey); if (await onAnswer(await collect(), comment.trim(), { collect }) && store.get(draftKey) === sent) store.del(draftKey); } }, 'Send answer'),
       h(SkipButton, { onClick: onSkip }),
       onForward && h('span', { className: 'outward-box' }, h(OutwardButton, { label: 'Forward', stays: answerStays, onClick: async () => onForward(await collect(), comment.trim()) })),
       onHandOver && h('span', { className: 'outward-box' }, h(OutwardButton, { label: 'Hand over', stays: answerStays, onClick: async () => onHandOver(await collect(), comment.trim()) })),

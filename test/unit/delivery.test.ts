@@ -16,8 +16,8 @@ import { APPROVAL, setup, signWith, type AssertOptions } from './approval-fixtur
 
 type Rig = Awaited<ReturnType<typeof setup>>;
 
-const sign = (r: Rig, opts: AssertOptions = {}, approval = APPROVAL) =>
-  signApproval(approval, { carrierKey: r.keys.publicKey, passkey: r.passkey }, { sign: signWith(r.auth, opts), now: r.now });
+const sign = async (r: Rig, opts: AssertOptions = {}, approval = APPROVAL) =>
+  (await signApproval(approval, { carrierKey: r.keys.publicKey, passkey: r.passkey }, { sign: signWith(r.auth, opts), now: r.now })).sealed;
 
 /** A pane that records what it was typed, and refuses while `refusing` names a reason. */
 function pane() {

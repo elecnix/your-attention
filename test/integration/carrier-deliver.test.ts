@@ -77,8 +77,8 @@ const id = (claim = `k${++claims}`): string => requestId(APPROVAL.card, APPROVAL
 const frameOf = (over: Record<string, unknown>): Frame => ({ type: 'type', id: id(), card: APPROVAL.card, version: APPROVAL.version, index: APPROVAL.index, pane: APPROVAL.pane, ...over }) as Frame;
 const send = (f: Frame): void => { socket?.send(JSON.stringify(f)); };
 const outcome = (frame: Frame): Promise<Frame> => until(() => got.find((f) => (f.type === 'type-sent' || f.type === 'type-failed') && f['id'] === frame['id']), 15_000, () => `an outcome of ${String(frame['id'])}; carrier log: ${log}`);
-const sign = (over: { auth?: FakeAuthenticator; at?: number; approval?: typeof APPROVAL } = {}) =>
-  signApproval(over.approval ?? APPROVAL, { carrierKey: r.keys.publicKey, passkey: r.passkey }, { sign: signWith(over.auth ?? r.auth), now: () => over.at ?? Date.now() });
+const sign = async (over: { auth?: FakeAuthenticator; at?: number; approval?: typeof APPROVAL } = {}) =>
+  (await signApproval(over.approval ?? APPROVAL, { carrierKey: r.keys.publicKey, passkey: r.passkey }, { sign: signWith(over.auth ?? r.auth), now: () => over.at ?? Date.now() })).sealed;
 /** The settle time for a rejection: a carrier answers at once, and then still has typed nothing. */
 const quiet = (): Promise<void> => new Promise((res) => setTimeout(res, 300));
 

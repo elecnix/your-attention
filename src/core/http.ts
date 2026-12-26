@@ -944,6 +944,8 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
         const shown = publicKey ? { ...detail, card: { ...detail.card, publicKey } } : detail;
         return json(me.role === 'owner' && servesFiles(card) ? { ...shown, card: { ...shown.card, localFiles: true } } : shown);
       }
+      // The carrier an approval of this card is signed for, which the page reads before it asks the passkey.
+      if (method === 'GET' && c === 'carrier') { owner(); return json({ carrier: inbox.carrierOf(b) }); }
       if (method === 'GET' && c === 'file') {
         owner();
         // With a PIN, a cookie alone never opens a file: the tab needs a ticket from an unlocked page.

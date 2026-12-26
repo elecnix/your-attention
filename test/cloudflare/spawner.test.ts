@@ -136,15 +136,16 @@ describe('a spawner on the Durable Object', () => {
     const refused = await call(obj, 'POST', '/v1/cards/c1/answer', owner, { values: { approval_0: true }, version: 1 });
     assert.equal(refused.status, 400);
     assert.match(((await refused.json()) as { error: string }).error, /sealed\.0/);
-    const sealed = await signApproval({ ...APPROVAL, card: 'c1', version: 1 }, { carrierKey: r.keys.publicKey, passkey: r.passkey }, { sign: signWith(r.auth), now: () => Date.now() });
-    assert.equal((await call(obj, 'POST', '/v1/cards/c1/answer', owner, { values: { approval_0: true }, version: 1, sealed: { 0: { spawner: 'car-1', sealed } } })).status, 200);
+    const signed = await signApproval({ ...APPROVAL, card: 'c1', version: 1 }, { carrierKey: r.keys.publicKey, passkey: r.passkey }, { sign: signWith(r.auth), now: () => Date.now() });
+    assert.equal((await call(obj, 'POST', '/v1/cards/c1/answer', owner, { values: { approval_0: true }, version: 1, sealed: { 0: { spawner: 'car-1', ...signed } } })).status, 200);
     const frame = frames(server).find((f) => f['type'] === 'type');
     assert.ok(frame, 'the carrier receives a type frame');
     assert.ok(!JSON.stringify(frame).includes(APPROVAL.text), 'the frame has no sentence');
     obj = rt.make(); // hibernation: the record and the claim are in storage
-    await obj.webSocketMessage(server as never, JSON.stringify({ type: 'type-sent', id: frame['id'], at: Date.now() }));
+    await obj.webSocketMessage(server as never, JSON.stringify({ type: 'type-sent', id: frame['id'], at: Date.now(), digest: frame['digest'] }));
     assert.deepEqual(frames(server).at(-1), { type: 'ack', id: frame['id'] });
-    const answer = (await (await call(obj, 'GET', '/v1/cards/c1', owner)).json()) as { answer?: { approvalResults?: ({ sentAt?: number } | null)[] } };
+    const answer = (await (await call(obj, 'GET', '/v1/cards/c1', owner)).json()) as { answer?: { approvalResults?: ({ sentAt?: number; digest?: string; typedDigest?: string } | null)[] } };
     assert.ok(answer.answer?.approvalResults?.[0]?.sentAt, 'the report settled the claim after the object woke');
+    assert.deepEqual([answer.answer.approvalResults[0].digest, answer.answer.approvalResults[0].typedDigest], [signed.digest, signed.digest]);
   });
 });

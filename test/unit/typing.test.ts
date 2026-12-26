@@ -12,7 +12,6 @@ import { carrier, memoryJournal, requestId, type TypeRequest } from '../../src/c
 import type { ApprovalResult } from '../../src/core/types.ts';
 import { herdrTyper } from '../../src/integrations/herdr/approve.ts';
 import { builtinTyping, fileJournal } from '../../src/node/typing.ts';
-// @ts-expect-error The page's module is plain JavaScript.
 import { approvalResult } from '../../web/answers.js';
 import { agent, owner } from './fixture.ts';
 import { typing } from './typing-fixture.ts';

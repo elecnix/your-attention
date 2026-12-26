@@ -2,6 +2,7 @@
 // and keeps its journal in the home directory.
 import os from 'node:os';
 import path from 'node:path';
+import { isDigest } from '../core/approval-payload.ts';
 import { shortHostName } from '../core/spawners.ts';
 import { carrier, claimOf, type Journal, type JournalEntry, type PaneTyper, type TypingClient } from '../core/typing.ts';
 import { herdrTyper } from '../integrations/herdr/approve.ts';
@@ -17,7 +18,7 @@ function withoutOlder(lines: JournalEntry[]): JournalEntry[] {
 }
 
 /** The journal's text: one JSON line for each entry. */
-const wholeFile = (lines: JournalEntry[]): string => lines.map((e) => `${JSON.stringify({ id: e.id, state: e.state, at: e.at })}\n`).join('');
+const wholeFile = (lines: JournalEntry[]): string => lines.map((e) => `${JSON.stringify({ id: e.id, state: e.state, at: e.at, digest: e.digest })}\n`).join('');
 
 /** What a journal keeps when it prunes: the last line of each id, every line of a claim the inbox still holds as on its
  * way, and every line younger than the longest claim life. A line goes only once its claim is settled, because a start
@@ -35,16 +36,16 @@ export function fileJournal(file: string, now: () => number = Date.now): Journal
   for (const line of text.split('\n')) {
     // A line cut short by a crash, or one that is no entry, says nothing, and every other line stands.
     try {
-      const e = JSON.parse(line) as { id?: unknown; state?: unknown; at?: unknown } | null;
-      if (typeof e?.id === 'string' && (e.state === 'started' || e.state === 'sent') && typeof e.at === 'number') written.push({ id: e.id, state: e.state, at: e.at });
+      const e = JSON.parse(line) as { id?: unknown; state?: unknown; at?: unknown; digest?: unknown } | null;
+      if (typeof e?.id === 'string' && (e.state === 'started' || e.state === 'sent') && typeof e.at === 'number') written.push({ id: e.id, state: e.state, at: e.at, ...(isDigest(e.digest) ? { digest: e.digest } : {}) });
     } catch { /* not a whole line */ }
   }
   let lines = withoutOlder(written);
   return {
     read: (id) => lines.find((e) => e.id === id),
     find: (claim) => lines.find((e) => claimOf(e.id) === claim),
-    write(id, state, at) {
-      const next = withoutOlder([...lines, { id, state, at }]);
+    write(id, state, at, digest) {
+      const next = withoutOlder([...lines, { id, state, at, digest }]);
       rewrite(file, wholeFile(next));
       lines = next;
     },
