@@ -70,6 +70,8 @@ your-attention open --link      # prints a one-time sign-in link, for a private 
 
 `open` signs this machine's browser in at `http://127.0.0.1:<port>` when the inbox bound every interface, because a page from any other plain-http address is not a secure context and the secret fields there could not seal. Such an inbox answers on that address, because `serve` asks for a dual-stack socket, and the page's phone dialog reads the inbox's addresses there.
 
+The browser first gets a one-time address on this computer, `http://127.0.0.1:<port>/<random>`, which redirects it to the sign-in link. The link itself stays out of the process list, which other users of a computer can read. The command waits until the browser asks, for a minute at most. It answers only a request from your own user (inside WSL, a browser on the Windows side is trusted by the one-time address alone, a weaker check), and when no browser gets the link it says so and points to `your-attention open --link`.
+
 Where the inbox bound one interface, `open` keeps the address that interface published, and the page says what it cannot seal. An inbox that started before its file recorded the bind gets the published address too, and the terminal adds a line saying a restart decides: every interface then opens a page that can seal, and an inbox bound to one interface keeps that address.
 
 A passkey belongs to a domain rather than an IP address, so the page offers one at `localhost` or an https address. The network address printed by `--link` is the one a phone opens.
@@ -292,6 +294,8 @@ If the camera opens the wrong browser, select **Copy the sign-in link** in the d
 The dialog also shows a short code, such as `K7QM-3XTP`. Type it, or paste the sign-in link, in the **Sign-in code or link** field of the sign-in page. A Home Screen app signs in this way, since it has no address bar. The devices button, left of the phone button, lists every key to the inbox and signs one out, so a phone you lost ends without touching the others.
 
 A cloud inbox works from anywhere, and your own inbox works from a phone on the same network. Your own inbox listens on every network interface, IPv4 and IPv6, by default. Its QR code opens your computer's `.local` name, such as `http://my-computer.local:4815`, and the dialog also gives an IP address, for a phone that cannot open `.local` names.
+
+An `http://` address on a local network has no encryption. Anyone who can watch that network can reuse the phone's access to your inbox. Use it only on a network you trust. For an encrypted connection, use the hosted inbox, or your own inbox behind an https relay, as in step 5.
 
 If the phone cannot open the inbox, check for a VPN on the computer that runs the inbox. A VPN that sends your home network's IPv4 traffic into its tunnel breaks every connection from the phone to that computer over IPv4. The inbox still answers over IPv6, which most home networks and phones use. Otherwise, exclude your home network from the VPN, or use a cloud inbox.
 

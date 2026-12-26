@@ -255,3 +255,193 @@ describe('answer webhooks', () => {
     assert.deepEqual(await (await call(ownerSecret, 'GET', '/v1/subscriptions')).json(), []);
   });
 });
+
+/** An inbox with an approved webhook for each agent named. The first call to each webhook waits until the test ends it,
+ * so a card moves while the call runs. A later call gets 200 at once, so a call nobody expects never hangs the test. */
+async function slowWebhooks(...hooked: string[]) {
+  let t = 1_000_000;
+  const clock = { now: () => t, advance: (ms: number) => { t += ms; } };
+  const calls: string[] = [];
+  const gates = new Map<string, { started: Promise<void>; start: () => void; end: (status: number) => void; answered: Promise<number> }>();
+  const gate = (name: string) => {
+    let g = gates.get(name);
+    if (!g) {
+      let start: () => void = () => {};
+      let end: (status: number) => void = () => {};
+      const started = new Promise<void>((r) => { start = r; });
+      const answered = new Promise<number>((r) => { end = r; });
+      gates.set(name, (g = { started, start, end, answered }));
+    }
+    return g;
+  };
+  const fetcher = (async (url: string | URL | Request) => {
+    const name = String(url).split('/').at(-1)!;
+    calls.push(name);
+    if (calls.filter((c) => c === name).length > 1) return new Response(null, { status: 200 });
+    gate(name).start();
+    return new Response(null, { status: await gate(name).answered });
+  }) as typeof fetch;
+  const inbox = new Inbox(new MemoryStorage(), clock.now, undefined, { fetch: fetcher });
+  const agent: Caller = { token: 'ta', role: 'agent' };
+  const owner: Caller = { token: 'to', role: 'owner' };
+  for (const name of hooked) {
+    const r = inbox.subscribe(agent, { ...subscribe(`cli:${name}`), system: { type: 'subscribe', webhook: { url: `https://example.com/${name}` } } });
+    await inbox.answer(r.card.id, { values: { choice: 'approve' } });
+  }
+  inbox.postCard(agent, { id: 'c1', agent: 'cli:a', title: 'Ship it?' });
+  await inbox.answer('c1', { values: { choice: 'yes' } });
+  await gate('a').started;
+  const webhook = (name: string) => inbox.listSubscriptions(owner).find((s) => s.url.endsWith(`/${name}`))!;
+  const settle = async (): Promise<void> => { while (inbox.deliveries.size) await Promise.all([...inbox.deliveries]); };
+  /** End the first call to a webhook, and wait until the inbox recorded it. Other calls may still run. */
+  const end = async (name: string, status: number): Promise<void> => {
+    // Each read returns a new copy of the webhook, so compare the values of its counters.
+    const counters = (): string => JSON.stringify([webhook(name).delivered, webhook(name).lastError]);
+    const before = counters();
+    gate(name).end(status);
+    const recorded = (): boolean => counters() !== before;
+    for (let turn = 0; turn < 1000 && !recorded(); turn++) await new Promise((r) => setImmediate(r));
+    assert.ok(recorded(), `the inbox recorded nothing for the call to ${name}`);
+  };
+  const state = (): string | undefined => inbox.state().states['c1'];
+  return { inbox, agent, owner, clock, calls, webhook, started: (name: string) => gate(name).started, end, settle, state };
+}
+
+describe('a card that changes hands while its webhook call runs', () => {
+  it('keeps the answer unread after a late 200, so the new agent gets it on its stream', async () => {
+    const { inbox, agent, owner, webhook, end, state } = await slowWebhooks('a');
+    inbox.handOver(owner, 'c1', { to: 'cli:b' });
+    await end('a', 200);
+    assert.equal(state(), 'answered', 'the webhook of the agent that lost the card marked the answer read');
+    const events: string[] = [];
+    inbox.connect(agent, 'cli:b', (ev) => events.push(ev.type));
+    assert.ok(events.includes('answer'), events.join());
+    // The old webhook did accept a call.
+    assert.equal(webhook('a').delivered, 1);
+    assert.equal(webhook('a').waiting, 0);
+  });
+
+  it('calls the webhook of the new agent, and a late result of the old call leaves that call alone', async () => {
+    for (const status of [200, 503]) {
+      const { inbox, owner, webhook, started, end, settle, state } = await slowWebhooks('a', 'b');
+      inbox.handOver(owner, 'c1', { to: 'cli:b' });
+      assert.equal(webhook('b').waiting, 1, 'the answer waits for the webhook of the new agent');
+      await started('b');
+      await end('a', status);
+      assert.equal(state(), 'answered');
+      assert.equal(webhook('a').waiting, 0);
+      assert.equal(webhook('b').waiting, 1);
+      await end('b', 200);
+      await settle();
+      assert.equal(state(), 'read');
+      assert.equal(webhook('b').waiting, 0);
+    }
+  });
+
+  it('drops a call that fails after the move, with no retry to the old webhook and no change to the card', async () => {
+    const { inbox, owner, clock, calls, webhook, end, settle, state } = await slowWebhooks('a');
+    inbox.handOver(owner, 'c1', { to: 'cli:b' });
+    const before = inbox.getCard('c1');
+    await end('a', 503);
+    await settle();
+    assert.equal(webhook('a').waiting, 0, 'a retry waits for the webhook of the agent that lost the card');
+    assert.match(webhook('a').lastError?.reason ?? '', /503/);
+    assert.deepEqual(inbox.getCard('c1'), before);
+    assert.equal(state(), 'answered');
+    clock.advance(3_600_000);
+    await inbox.deliverAnswers();
+    assert.deepEqual(calls, ['a']);
+  });
+
+  it('counts the running call for an agent the card left and came back to, with no second call beside it', async () => {
+    const { inbox, owner, calls, webhook, end, settle, state } = await slowWebhooks('a');
+    inbox.handOver(owner, 'c1', { to: 'cli:b' });
+    inbox.handOver(owner, 'c1', { to: 'cli:a' });
+    await inbox.deliverAnswers();
+    await end('a', 200);
+    await settle();
+    assert.deepEqual(calls, ['a']);
+    assert.equal(state(), 'read');
+    assert.equal(webhook('a').waiting, 0);
+  });
+
+  it('retries a call that fails for an agent the card left and came back to', async () => {
+    const { inbox, owner, clock, calls, end, settle, state } = await slowWebhooks('a');
+    inbox.handOver(owner, 'c1', { to: 'cli:b' });
+    inbox.handOver(owner, 'c1', { to: 'cli:a' });
+    await end('a', 503);
+    await settle();
+    clock.advance(3_600_000);
+    await inbox.deliverAnswers();
+    assert.deepEqual(calls, ['a', 'a']);
+    assert.equal(state(), 'read');
+  });
+
+  it('calls the webhook of the agent that claims the card', async () => {
+    const { inbox, agent, webhook, started, end, settle, state } = await slowWebhooks('a', 'b');
+    inbox.claim(agent, 'c1', 'cli:b');
+    assert.equal(webhook('b').waiting, 1, 'the answer waits for the webhook of the claiming agent');
+    await started('b');
+    await end('a', 200);
+    assert.equal(webhook('a').waiting, 0);
+    await end('b', 200);
+    await settle();
+    assert.equal(state(), 'read');
+  });
+
+  it('leaves the answer unread when the card moved to another credential of the same agent', async () => {
+    const { inbox, owner, end, settle, state } = await slowWebhooks('a');
+    inbox.connect({ token: 'tb', role: 'agent' }, 'cli:a', () => {})();
+    inbox.claim(owner, 'c1', 'cli:a');
+    await end('a', 200);
+    await settle();
+    assert.equal(state(), 'answered');
+  });
+
+  it('calls the webhook of the credential a claim moves the card to, for the same agent', async () => {
+    const { inbox, owner, webhook, started, end, settle, state } = await slowWebhooks('a');
+    const other: Caller = { token: 'tb', role: 'agent' };
+    const r = inbox.subscribe(other, { ...subscribe('cli:a'), system: { type: 'subscribe', webhook: { url: 'https://example.com/other' } } });
+    await inbox.answer(r.card.id, { values: { choice: 'approve' } });
+    inbox.connect(other, 'cli:a', () => {})();
+    inbox.claim(owner, 'c1', 'cli:a');
+    assert.equal(webhook('other').waiting, 1, 'the answer waits for the webhook of the new credential');
+    await started('other');
+    await end('a', 200);
+    assert.equal(state(), 'answered');
+    await end('other', 200);
+    await settle();
+    assert.equal(state(), 'read');
+  });
+
+  it('sends a changed answer saved in the same millisecond as the one whose call runs', async () => {
+    const { inbox, calls, end, settle } = await slowWebhooks('a');
+    await inbox.answer('c1', { values: { choice: 'no' } });
+    await end('a', 200);
+    await settle();
+    assert.deepEqual(calls, ['a', 'a']);
+  });
+
+  it('sends the answer changed while the card was away, when the card comes back during the old call', async () => {
+    const { inbox, owner, clock, calls, settle, state, end } = await slowWebhooks('a');
+    clock.advance(1);
+    await inbox.handOverWithAnswer(owner, 'c1', { to: 'cli:b', answer: { values: { choice: 'no' }, version: inbox.getCard('c1').version } });
+    inbox.handOver(owner, 'c1', { to: 'cli:a' });
+    await end('a', 200);
+    await settle();
+    assert.deepEqual(calls, ['a', 'a']);
+    assert.equal(state(), 'read');
+  });
+
+  it('treats a retirement as a hand-over', async () => {
+    const { inbox, owner, webhook, started, end, settle, state } = await slowWebhooks('a', 'b');
+    inbox.reassign(owner, 'c1', { to: 'cli:b', why: 'cli:a retired' });
+    assert.equal(webhook('b').waiting, 1, 'the answer waits for the webhook of the ancestor');
+    await started('b');
+    await end('a', 200);
+    assert.equal(state(), 'answered', 'the webhook of the retired agent marked the answer read');
+    await end('b', 200);
+    await settle();
+    assert.equal(state(), 'read');
+  });
+});

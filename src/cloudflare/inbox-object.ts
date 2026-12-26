@@ -3,7 +3,9 @@
 // object rebuilds each connection from the socket's attachment when it wakes.
 import { COOKIE, createHandler, originParam } from '../core/http.ts';
 import { workerBuild } from './build.ts';
-import { Inbox, connectionOrigin, tokenError, validSeries } from '../core/inbox.ts';
+import { Inbox, tokenError } from '../core/inbox.ts';
+import { connectionOrigin } from '../core/origin.ts';
+import { validSeries } from '../core/series.ts';
 import { pinKeyError, type PinKey } from '../core/pin.ts';
 import { agentSocket, frameBudget, pageSocket, type AgentSocket } from '../core/socket.ts';
 import { spawnerSocket, type SpawnerSocket } from '../core/spawners.ts';
@@ -145,12 +147,20 @@ export class InboxObject {
   /** When the last run left a stuck deadline, the moment of its slow retry. A request keeps it, so a deadline that a run
    * could not clear waits for the retry rather than waking the object at each request. */
   private retryAt: number | undefined;
+  /** The run that set `retryAt`: a deadline due before it is the one that waits. `lastAlarmRun` also moves at a locked
+   * alarm, which tries no content work, so it cannot stand in for this. */
+  private failedRun: number | undefined;
+  /** The `awake-retry` row of the seal record as this object last read or wrote it: the run that left a stuck deadline
+   * and the moment of its retry, so that a hibernation loses neither. */
+  private keptRetry: string | undefined;
 
   constructor(ctx: DurableObjectState, env: Env) {
     this.ctx = ctx;
     this.env = env;
     this.vault = new SealedStorage(ctx.storage.sql, ctx.id.toString());
     this.blobs = new SealedBlobs(env.FILES, ctx.id.toString(), this.vault);
+    this.keptRetry = this.sealNote('awake-retry');
+    if (this.keptRetry !== undefined) [this.failedRun, this.retryAt] = this.keptRetry.split(' ').map(Number) as [number, number];
     this.inbox = this.vault.tolerate(() => this.makeInbox());
     this.handle = this.makeHandler();
     // Heartbeats get their answer without waking the object.
@@ -352,13 +362,15 @@ export class InboxObject {
     for (const ws of this.ctx.getWebSockets()) if (ws.readyState === SOCKET_OPEN) deadlines.push({ kind: 'socket', at: this.socketDeadline(ws, now) });
     // A deadline that had passed when the last run started, and is still there, did not clear. A request looks for one
     // only when that run left one, so a deadline a request adds in the past still runs at once.
-    const since = runAt ?? (this.retryAt === undefined ? undefined : this.lastAlarmRun);
+    const since = runAt ?? (this.retryAt === undefined ? undefined : this.failedRun);
     const stuck = since === undefined ? [] : deadlines.filter((d) => d.at < since);
     const later = deadlines.filter((d) => since === undefined || d.at >= since).map((d) => d.at);
     if (runAt !== undefined) {
       if (stuck.length) this.noteOverdue(stuck, now);
       else this.overdue = 0;
       this.retryAt = stuck.length ? now + ALARM_RETRY_MS : undefined;
+      this.failedRun = runAt;
+      this.keepRetry();
     }
     const candidates = stuck.length ? [...later, this.retryAt ?? now + ALARM_RETRY_MS] : later;
     if (!candidates.length) return;
@@ -366,6 +378,17 @@ export class InboxObject {
     // would move a due alarm out of reach, and the socket it should close would stay open.
     const at = Math.max(Math.min(...candidates), (this.lastAlarmRun ?? -Infinity) + ALARM_FLOOR_MS, now);
     await this.ctx.storage.setAlarm(at);
+  }
+
+  /** Store the awake path's retry where a hibernation leaves it, writing only when it changed. It holds two times and no
+   * card content. It has its own key, so the locked path's `retry` row and its rules stay as they are: a lock leaves this
+   * row unread by `scheduleLocked`, and an open finds it again. */
+  private keepRetry(): void {
+    const note = this.retryAt === undefined ? undefined : `${this.failedRun} ${this.retryAt}`;
+    if (note === this.keptRetry) return;
+    if (note === undefined) this.ctx.storage.sql.exec("DELETE FROM seal WHERE k = 'awake-retry'");
+    else this.ctx.storage.sql.exec("INSERT INTO seal (k, v) VALUES ('awake-retry', ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v", note);
+    this.keptRetry = note;
   }
 
   /** A locked inbox's alarm: the next purge, and the moment content work comes due while the sockets have not been

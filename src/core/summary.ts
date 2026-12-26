@@ -102,7 +102,8 @@ export interface ClearedCard {
 }
 
 export function summarize(card: Card, answer: Answer | undefined): CardSummary {
-  const text = card.text ?? '';
+  // An inbox that checked less stored a text that is not a string, and such a card still needs its row.
+  const text = typeof card.text === 'string' ? card.text : '';
   const links = [...new Set([...text.matchAll(/\[\[([\w.:-]{1,80})\]\]/g)].map((m) => m[1] as string))].slice(0, MAX_LINKS);
   // A summary keeps each tag up to the longest limit the setting can hold, and a reader cuts it to the setting in force,
   // so a row written under one limit reads correctly under the next, and a tag stored longer still reads as itself.

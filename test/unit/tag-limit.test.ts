@@ -211,4 +211,79 @@ describe('the page and the tag limit', () => {
     assert.equal(inbox.getCard('c1').tags?.['note'], 'n'.repeat(80), 'the card keeps the default whole');
     assert.equal(shown(inbox, 'c1')?.['note'], 'n'.repeat(64), 'and every read shows it cut');
   });
+
+  it('keeps every tag of a card on a patch after the limit went down, and refuses a repost that sends them again', () => {
+    const inbox = fresh();
+    const tags = { topic: 't'.repeat(64), ['k'.repeat(64)]: 'v' };
+    inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'q', text: 'one', tags });
+    inbox.setSettings({ maxTagChars: 16 });
+    assert.deepEqual(inbox.patchCard(agent, 'c1', [{ old: 'one', new: 'two' }]).tags, tags);
+    assert.deepEqual(inbox.getCard('c1').tags, tags, 'the card stores them whole');
+    assert.equal(refusal(() => inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'q', tags })), "tag topic is 64 characters, past this inbox's maxTagChars setting of 16");
+  });
+});
+
+describe('the record of who set a tag', () => {
+  it('stays on a repost for the keys the card still carries, a default among them, and goes with the rest', () => {
+    const inbox = fresh();
+    inbox.setDefaultTags(agent, { agent: 's1', tags: { repo: 'acme/api' } });
+    inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'q' });
+    inbox.tagCard(agent, 'c1', { repo: 'acme/web', topic: 'billing', area: 'queue' });
+    const reposted = inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'q', tags: { topic: 'ops' } });
+    assert.deepEqual(reposted.tags, { repo: 'acme/api', topic: 'ops' });
+    assert.deepEqual(reposted.tagFrom, { repo: 'agent', topic: 'agent' });
+    inbox.setDefaultTags(agent, { agent: 's1', clear: true });
+    assert.equal(inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'q' }).tagFrom, undefined);
+  });
+});
+
+describe('the tag rules a post is held to', () => {
+  it('leave out the inbox\'s own cards, which keep the tags they send', () => {
+    const inbox = fresh();
+    inbox.setSettings({ maxTagChars: 16 });
+    const tags = { topic: 'x'.repeat(17), priority: 'P4' };
+    for (const kind of ['system', 'ask'] as const) assert.deepEqual(inbox.postCard({ token: '', role: 'owner' }, { id: kind, agent: 'system', kind, title: 'q', deliver: 'none', tags }).tags, tags, kind);
+  });
+
+  it('refuse tags that are not an object, and read null as none of the card\'s own', () => {
+    const inbox = fresh();
+    inbox.setDefaultTags(agent, { agent: 's1', tags: { repo: 'acme/api' } });
+    const post = (tags: unknown) => inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'q', tags: tags as Record<string, string> });
+    for (const tags of ['topic', ['topic'], 7]) assert.equal(refusal(() => post(tags)), 'tags must be an object of tag keys and values', JSON.stringify(tags));
+    assert.deepEqual(post(null).tags, { repo: 'acme/api' });
+  });
+
+  it('name the level a repost asks for, not the one the card had', () => {
+    const inbox = fresh();
+    inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'q', priority: 'later' });
+    assert.match(refusal(() => inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'q', priority: 'now', tags: { priority: 'P4' } })), /priority=now on this card$/);
+  });
+});
+
+describe('a post with a tag fault and another one', () => {
+  const LONG = { topic: 'x'.repeat(65) };
+  const post = (inbox: Inbox, card: Record<string, unknown>) => (): unknown => inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'q', tags: LONG, ...card });
+
+  it('is refused for its widget, its attachment or its body first', () => {
+    const inbox = new Inbox(new MemoryStorage(), () => 1_000, new MemoryBlobs(), { checkBody: () => ['root: no such component'] });
+    assert.throws(post(inbox, { body: 'x = widget nope {}' }), /unknown widget nope/);
+    assert.throws(post(inbox, { attachments: [{ src: 'ftp://example.com/a.png' }] }), /attachment .*src must be an https URL/);
+    assert.throws(post(inbox, { body: 'root = Nope()' }), /no such component/);
+  });
+
+  it('is refused for its tag before the count of its tags, a bad diagram or its size', () => {
+    const inbox = fresh();
+    const eleven = Object.fromEntries(Array.from({ length: 11 }, (_, i) => [`k${i}`, 'v']));
+    assert.match(refusal(post(inbox, { tags: { ...eleven, ...LONG } })), /^tag topic is 65 characters/);
+    assert.match(refusal(post(inbox, { text: 'y'.repeat(2_000_000) })), /^tag topic is 65 characters/);
+    assert.match(refusal(post(inbox, { text: '```mermaid\nnope\n```' })), /^tag topic is 65 characters/);
+    assert.match(refusal(post(inbox, { tags: eleven, text: 'y'.repeat(2_000_000) })), /^a card takes at most 10 tags/);
+  });
+
+  it('is refused for the first faulty tag, and for its key before its value', () => {
+    const inbox = fresh();
+    assert.match(refusal(post(inbox, { tags: { ...LONG, priority: 'P4' } })), /^tag topic is/);
+    assert.match(refusal(post(inbox, { tags: { priority: 'P4', ...LONG } })), /^the priority tag belongs to the inbox/);
+    assert.match(refusal(post(inbox, { tags: { ['k'.repeat(65)]: 'x'.repeat(65) } })), /^tag key k{20}… is 65 characters/);
+  });
 });

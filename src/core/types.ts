@@ -28,6 +28,13 @@ export function tagLimit(settings: Pick<Settings, 'maxTagChars'> | undefined): n
   return typeof set === 'number' && Number.isInteger(set) && set >= MIN_TAG_CHARS && set <= MAX_TAG_CHARS_LIMIT ? set : DEFAULT_MAX_TAG_CHARS;
 }
 
+/** The longest agent id a card or a pin carries. */
+export const MAX_AGENT_CHARS = 80;
+/** The longest title a card carries, and a copy of one: a copy's title holds its prefix and the card's title together. */
+export const MAX_TITLE_CHARS = 300;
+/** The most the inbox keeps of the name an agent gives itself. */
+export const MAX_FROM_CHARS = 80;
+
 /** A card holds at most this many pull requests, whether it stores one or an array. */
 export const MAX_PULL_REQUESTS = 20;
 
@@ -596,8 +603,8 @@ export interface Card {
   asked?: boolean;
   /** A state label the agent sets, such as "waiting on CI". */
   status?: string;
-  /** When the agent set the current state label, in epoch milliseconds. A revision keeps the card's `updatedAt`, so a
-   * passive read such as the last-modified grouping needs its own moment for a label. */
+  /** When the agent set the current state label, in epoch milliseconds. The status route leaves the card's `updatedAt`
+   * alone, so a passive read such as the last-modified grouping needs its own moment for a label. */
   statusAt?: number;
   /** When the card stops waiting for an answer, in epoch milliseconds. */
   expiresAt?: number;
@@ -723,7 +730,7 @@ export type RemarkBlock = 'paragraph' | 'heading' | 'list' | 'table' | 'code';
 /** Which part of the card a remark is about, as a structural selector that refines the quote: the quote says which words,
  * and this says where they are. It has no character offset, since each revision of the card moves one. */
 export interface RemarkPlace {
-  /** `title`, `text`, `recommendation`, `body`, `attachment` with `file`, or the name of a form or a field, as its entry in
+  /** `title`, `text`, `recommendation`, `body`, `html` for the card's own HTML page, `attachment` with `file`, or the name of a form or a field, as its entry in
    * `fields` names it. */
   field: string;
   /** With `field: 'attachment'`: the name of the card's attachment the quote is in, such as a Markdown or CSV file the page
@@ -770,7 +777,8 @@ export interface Answer {
   /** Form values by field name. Every field is optional. */
   values: Record<string, unknown>;
   comment: string;
-  /** The remarks the person anchored to text on the card, in the order they sent them. Each one keeps the quote it is
+  /** The remarks the person anchored to text on the card, in card order: its own words, its HTML page, then each
+   * attachment, and in the order they sent them within each. Each one keeps the quote it is
    * about, so a card the agent revised later still says which words the remark was about. */
   comments?: AnchoredComment[];
   /** Images the person pasted into the answer. The bytes are at GET /v1/attachments/<id>. */

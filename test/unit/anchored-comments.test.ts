@@ -327,6 +327,41 @@ describe('a remark on an attached file', () => {
   });
 });
 
+describe('one answer with remarks on the text, the HTML page and the attachments', () => {
+  const file = (name: string) => ({ src: `data:text/markdown;base64,${Buffer.from('# Plan').toString('base64')}`, name });
+
+  it('refuses words around a quote from the HTML page, and any place inside it', async () => {
+    const { inbox, agent, owner } = setup();
+    inbox.postCard(agent, { id: 'c4', agent: 's1', title: 'Ship?', text: TEXT, html: '<p>Three regions</p>' });
+    const send = (more: object, where: object = {}) => inbox.answer('c4', { by: owner, comments: [{ quote: 'Three', text: 'Two.', ...more, where: { field: 'html', ...where } }] });
+    for (const [more, where] of [[{ prefix: 'Not ' }, {}], [{ suffix: ' or none' }, {}], [{}, { under: 'Rollout' }], [{}, { kind: 'paragraph' }]] as const) {
+      await assert.rejects(async () => send(more, where), rejects(400, /comment 1: a remark on the HTML page/));
+    }
+    assert.deepEqual((await send({ prefix: '' }))?.comments, [{ quote: 'Three', where: { field: 'html' }, text: 'Two.' }]);
+  });
+
+  it('lists them in card order, and each line names its surface', async () => {
+    const { inbox, agent, owner } = setup();
+    await inbox.postCardWithFiles(agent, { id: 'c3', agent: 's1', title: 'Ship?', text: TEXT, html: '<p>Three regions</p>', attachments: [file('plan.md'), file('costs.md')] });
+    const remark = (quote: string, where: NonNullable<AnchoredComment['where']>): AnchoredComment => ({ quote, where, text: `about ${quote}` });
+    // Written last to first, so only the card's order explains the answer's. Two remarks on one surface keep their order.
+    const comments = [
+      remark('costs', { field: 'attachment', file: 'costs.md' }), remark('plan', { field: 'attachment', file: 'plan.md' }),
+      remark('regions', { field: 'html' }), remark('Three', { field: 'html' }), remark('Friday', { field: 'text' }),
+    ];
+    const saved = await inbox.answer('c3', { comments, by: owner });
+    assert.deepEqual(saved.comments?.map((c) => c.quote), ['Friday', 'regions', 'Three', 'plan', 'costs']);
+    const lines = [
+      'Comment on the text, on "Friday": about Friday',
+      'Comment on the HTML page, on "regions": about regions',
+      'Comment on the HTML page, on "Three": about Three',
+      'Comment in the attached file "plan.md", on "plan": about plan',
+      'Comment in the attached file "costs.md", on "costs": about costs',
+    ].join('\n');
+    for (const read of [describeAnswer(inbox.getCard('c3'), saved), describeForPerson(inbox.getCard('c3'), saved)]) assert.ok(read.includes(lines), read);
+  });
+});
+
 describe('a remark says where on the card it is', () => {
   const where = { field: 'body', under: 'Rollout', kind: 'table', row: 3, column: 'Owner' } as const;
 
@@ -385,6 +420,7 @@ describe('the line the agent reads', () => {
       [{ field: 'body', kind: 'table' }, 'the body, in a table'],
       [{ field: 'body', kind: 'table', column: 'Owner' }, 'the body, table, column "Owner"'],
       [{ field: 'body', kind: 'table', row: 1, column: 'Step', rowEnd: 2, columnEnd: 'Owner' }, 'the body, table rows 1 to 2, columns "Step" to "Owner"'],
+      [{ field: 'html' }, 'the HTML page'],
       [{ field: 'q2' }, 'field [q2]'],
       // An ID that names a member every object inherits is still an ID.
       [{ field: 'toString' }, 'field [toString]'],

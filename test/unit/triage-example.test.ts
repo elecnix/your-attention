@@ -9,6 +9,7 @@ import { describe, it } from 'node:test';
 import { asksToMerge, BYPASS_TAG, CARD_PROMPT, CARD_QUESTION, DECISION_PROMPT, DECISION_QUESTION, DEFAULT_READER, promptFile, hookTimeoutMs, cardProse, cardText, checkCard, DEFAULTS, layoutCheck, linksCheck, loadConfig, runChecks, runCommand, type ExampleConfig, type RunCommand } from '../../examples/triage-agent/checks.ts';
 import { TriageState } from '../../examples/triage-agent/state.ts';
 import type { Card } from '../../src/core/types.ts';
+import { wholePid } from '../whole-line.ts';
 
 const card: Card = {
   id: 'c1', agent: 's1', kind: 'ask', priority: 'soon', deliver: 'stream', version: 1, createdAt: 1, updatedAt: 1, replies: [],
@@ -1744,10 +1745,10 @@ describe('the example vale config', () => {
 describe('the example triage agent stops a command that ignores SIGTERM', () => {
   it('kills the whole process group after a grace period', { skip: process.platform === 'win32' ? 'Windows has no process groups' : false }, async () => {
     const pidFile = path.join(dir, 'stubborn.pid');
-    const stubborn = stub('classifier', `process.on('SIGTERM', () => {}); fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000);`);
+    const stubborn = stub('classifier', `process.on('SIGTERM', () => {}); fs.writeFileSync(${JSON.stringify(pidFile)}, process.pid + '\\n'); setInterval(() => {}, 1000);`);
     const ruling = await checkCard(card, config({ classifier: stubborn.argv, classifierTimeoutMs: 500 }), logger().log);
     assert.equal(ruling.verdict, 'pass');
-    const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+    const pid = await wholePid(pidFile);
     const alive = (): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
     for (let i = 0; i < 50 && alive(); i++) await new Promise((r) => setTimeout(r, 100));
     assert.equal(alive(), false, 'the command still runs after the grace period');

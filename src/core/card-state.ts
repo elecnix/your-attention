@@ -35,3 +35,11 @@ export function recipient(card: Card, answer: Answer): string | null {
   if (card.kind === 'system' && card.requireCard) return card.requireCard.from && card.token ? card.requireCard.from : null;
   return card.deliver === 'stream' && cardState(card, answer) !== 'closed' ? card.agent : null;
 }
+
+/** Whether the person already had this card, so a revision of it never pushes. A card stored before pushes existed has no
+ * mark, and the person had it, unless triage still screens it, holds it or sent it back. */
+export function hadReached(card: Card): boolean {
+  if (card.pushed) return true;
+  const t = card.triage?.state;
+  return t !== 'pending' && t !== 'held' && t !== 'returned' && card.closed?.kind !== 'returned';
+}

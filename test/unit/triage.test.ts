@@ -6,6 +6,7 @@ import { describe, it } from 'node:test';
 import { commandJudge, openRouterLogin, parseRuling, triagePrompt } from '../../src/extensions/triage.ts';
 import type { Card } from '../../src/core/types.ts';
 import { setHome } from '../home-env.ts';
+import { wholePid } from '../whole-line.ts';
 
 const card: Card = { id: 'c1', agent: 's1', kind: 'ask', title: 'Use SQLite?', priority: 'soon', deliver: 'stream', version: 1, createdAt: 1, updatedAt: 1, replies: [] };
 
@@ -116,19 +117,30 @@ describe('triage under load', () => {
   });
 
   it('kills every process of a command judge on abort, not only its shell', { skip: process.platform === 'win32' ? 'POSIX process groups' : false }, async () => {
-    const pidFile = path.join(os.tmpdir(), `judge-child-${process.pid}.pid`);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-judge-'));
+    const pidFile = path.join(dir, 'child.pid');
     const stop = new AbortController();
-    const asked = commandJudge(`sleep 30 & echo $! > ${pidFile}; wait`)('p', stop.signal);
-    for (let i = 0; i < 50 && !fs.existsSync(pidFile); i++) await new Promise((r) => setTimeout(r, 20));
-    const child = Number(fs.readFileSync(pidFile, 'utf8'));
-    stop.abort();
-    await assert.rejects(asked, /stopped/);
-    // The kernel reaps the child when it reaps it, so wait for that up to a deadline rather than for one fixed moment.
-    const alive = (): boolean => { try { process.kill(child, 0); return true; } catch { return false; } };
-    const deadline = Date.now() + 5000;
-    while (alive() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
-    assert.equal(alive(), false, 'the command the shell started is gone too');
-    fs.rmSync(pidFile, { force: true });
+    let child: number | undefined;
+    let gone = false;
+    try {
+      const asked = commandJudge(`sleep 30 & echo $! > '${pidFile}'; wait`)('p', stop.signal);
+      // A case that fails before the abort below still aborts in `finally`, and that rejection has no other reader.
+      asked.catch(() => {});
+      child = await wholePid(pidFile);
+      stop.abort();
+      await assert.rejects(asked, /stopped/);
+      // The kernel reaps the child when it reaps it, so wait for that up to a deadline rather than for one fixed moment.
+      const alive = (): boolean => { try { process.kill(child!, 0); return true; } catch { return false; } };
+      const deadline = Date.now() + 5000;
+      while (alive() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+      assert.equal(alive(), false, 'the command the shell started is gone too');
+      gone = true;
+    } finally {
+      stop.abort();
+      // An abort that misses the command leaves it running, so end it here. Once it is gone, its id may be another process's.
+      if (child && !gone) { try { process.kill(child, 'SIGKILL'); } catch { /* it already ended */ } }
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('kills a command judge when the card\'s signal aborts', { skip: process.platform === 'win32' ? 'the test command is POSIX sleep' : false }, async () => {

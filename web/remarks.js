@@ -20,14 +20,22 @@ const NOT_TEXT = 'form, textarea, input, select, button, .anchors, .note.ok, .re
  * waits longer there than a mouse release needs. */
 const SETTLE_MS = 120;
 const SETTLE_TOUCH_MS = 350;
+/** That wait on this device, for a selection on the card and for one inside an HTML card's frame. */
+export const settleMs = () => (coarse() ? SETTLE_TOUCH_MS : SETTLE_MS);
 /** The remarks of an answer that has none, as one value, so an omitted `sent` prop keeps the effect's dependencies still. */
-const NONE = [];
+export const NONE = [];
 const LABEL = 'Comment on the selected text';
 /** What the form calls itself when it changes a remark the list already holds, before the quote it names. */
 const EDIT_LABEL = 'Edit the comment on';
 /** A quote as a button names it: on one line, whole when it is short, and cut where it would make the name too long to
  * hear. */
 const quoteName = (quote) => { const line = quote.replace(/\s+/g, ' '); return ` "${line.length > 40 ? `${headOf(line, 40)}…` : line}"`; };
+
+/** What the form that changes a remark calls itself, its field and its button. */
+export const editLabels = (quote) => ({ label: `${EDIT_LABEL}${quoteName(quote)}`, fieldLabel: `Change the comment on${quoteName(quote)}`, action: 'Save comment' });
+
+/** Whether a remark is on the card's HTML page, which draws in a frame the page cannot read. */
+export const isOnHtml = (r) => r.where?.field === 'html';
 
 export const remarksKey = (id) => `remarks:${id}`;
 
@@ -63,22 +71,32 @@ export function writeRemarks(id, list) {
 // The key of the remark a person has typed and not added. A card id may hold colons, so the suffix cannot follow the id:
 // a card whose id ends in `:draft` would take the same key. The other prefix cannot be any card's remarks key.
 const draftKey = (id) => `remark-draft:${id}`;
+/** The same, for a remark on the card's HTML page, whose form may be open beside the other one. */
+const htmlDraftKey = (id) => `remark-draft-html:${id}`;
 
 /** The remark a person typed and has not added yet: the words it is about, and the text so far. Escape, Cancel and a click
  * outside an empty form close it without taking the text, and the next opening of the form over the same words brings it
  * back. A form that holds text stays open on a click outside, so the person keeps both it and the words it quotes. */
-function readDraft(id) {
-  const saved = store.get(draftKey(id));
+function readDraft(id, key = draftKey(id)) {
+  const saved = store.get(key);
   return saved && typeof saved.quote === 'string' && typeof saved.text === 'string' ? saved : undefined;
 }
 
-function writeDraft(id, saved) {
-  if (saved && saved.text) store.set(draftKey(id), saved);
-  else store.del(draftKey(id));
+function writeDraft(id, saved, key = draftKey(id)) {
+  if (saved && saved.text) store.set(key, saved);
+  else store.del(key);
 }
 
+/** What the person typed last time over these words of the HTML page and did not add, or nothing. */
+export function readHtmlDraft(id, quote) {
+  const saved = readDraft(id, htmlDraftKey(id));
+  return saved && saved.quote === quote ? saved.text : '';
+}
+export const writeHtmlDraft = (id, saved) => writeDraft(id, saved, htmlDraftKey(id));
+export const clearHtmlDraft = (id) => store.del(htmlDraftKey(id));
+
 /** Forget the remarks a card waited with, and the one it was typing: its answer carried them, or it closed. */
-export const clearRemarks = (id) => { store.del(remarksKey(id)); store.del(draftKey(id)); };
+export const clearRemarks = (id) => { store.del(remarksKey(id)); store.del(draftKey(id)); clearHtmlDraft(id); };
 
 const coarse = () => (typeof matchMedia === 'function' ? matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0 : false);
 
@@ -326,10 +344,11 @@ function flattened(text, added) {
  * When the card says them more than once, the place whose words around it match the remark's context wins, and the first
  * place wins a tie. The card's words are read as the page wrote the quote. A remark a page wrote before quotes kept their
  * lines and cells reads them as spaces, so its words are looked for in the card read that way too, and its context decides
- * between the two readings as it decides between two places in one. */
+ * between the two readings as it decides between two places in one. A remark on the HTML page has no range: its words are
+ * inside the frame, and the same words elsewhere on the card are not the ones it is about. */
 export function rangeOf(box, remark) {
   const r = typeof remark === 'string' ? { quote: remark } : remark;
-  if (!r.quote) return undefined;
+  if (!r.quote || isOnHtml(r)) return undefined;
   if (r.where?.file !== undefined) {
     // The file's own words: of the files the card draws under that name, the one whose words fit the remark best.
     let best;
@@ -421,8 +440,14 @@ const NOT_CURRENT = '.anchors, details.earlier, .changes, .receipt, .note, .meta
 /** The remarks of a card, and the icon and form over a selection that adds one. `sent` holds the remarks of the answer the
  * card already has, which the card lists under the text like the waiting ones. `enabled` is false once the card closed or
  * left the inbox, and `resetAt` changes when an answer is sent, which clears what the device kept. */
-export function Anchors({ card, boxRef, enabled, resetAt = 0, sent = NONE }) {
-  const [list, setList] = React.useState(() => readRemarks(card.id));
+export function Anchors({ card, boxRef, enabled, resetAt = 0, sent: allSent = NONE }) {
+  // While the card has an HTML page, the remarks on it belong to the list under its frame (web/html-remarks.js). A card
+  // whose agent took the page away lists them here, as words the card no longer shows.
+  const framed = card.html !== undefined;
+  const mine = (all) => (framed && all.some(isOnHtml) ? all.filter((r) => !isOnHtml(r)) : all);
+  const write = (next) => writeRemarks(card.id, framed ? [...next, ...readRemarks(card.id).filter(isOnHtml)] : next);
+  const sent = React.useMemo(() => mine(allSent), [allSent, framed]);
+  const [list, setList] = React.useState(() => mine(readRemarks(card.id)));
   const [anchor, setAnchor] = React.useState(null);
   // The icon hangs over words whose place on the page a scroll changes, so a scroll takes it away. The form is anchored
   // to what the selection said, not to where it was drawn, and it stays: a field that focuses can scroll the page, and a
@@ -443,7 +468,7 @@ export function Anchors({ card, boxRef, enabled, resetAt = 0, sent = NONE }) {
   const [marks, setMarks] = React.useState([]);
   const [hot, setHot] = React.useState(-1);
   const [viewing, setViewing] = React.useState(-1);
-  React.useEffect(() => { setList(readRemarks(card.id)); }, [card.id, resetAt]);
+  React.useEffect(() => { setList(mine(readRemarks(card.id))); }, [card.id, resetAt, framed]);
 
   // The words a remark quotes may leave the card when its agent revises it. The remark keeps its quote either way, and
   // says on the card that the words are gone. A sent remark is measured too, since the quote it names may have left the
@@ -540,7 +565,7 @@ export function Anchors({ card, boxRef, enabled, resetAt = 0, sent = NONE }) {
     const box = boxRef.current;
     if (!box) return;
     let timer = 0;
-    const settle = coarse() ? SETTLE_TOUCH_MS : SETTLE_MS;
+    const settle = settleMs();
     const later = (ms, f) => { clearTimeout(timer); timer = setTimeout(f, ms); };
     const show = (a) => { setAnchor(a); setIconShown(!!a); };
     const read = () => later(settle, () => show(anchorIn(box)));
@@ -669,7 +694,7 @@ export function Anchors({ card, boxRef, enabled, resetAt = 0, sent = NONE }) {
     const next = draft.edit === undefined
       ? [...list, { ...anchorOf(draft), text: words }]
       : list.map((r, j) => (j === draft.edit ? { ...r, text: words } : r));
-    writeRemarks(card.id, next);
+    write(next);
     // An edited remark is not a typed remark waiting for its words, so it leaves any stored draft as it was.
     if (draft.edit === undefined) writeDraft(card.id, undefined);
     setList(next);
@@ -681,7 +706,7 @@ export function Anchors({ card, boxRef, enabled, resetAt = 0, sent = NONE }) {
   };
   const remove = (i) => {
     const next = list.filter((_, j) => j !== i);
-    writeRemarks(card.id, next);
+    write(next);
     setList(next);
     // The remark's mark goes with it now, so no mark points at the remark after it until the card is measured again.
     setMarks((old) => old.filter((_, j) => j !== i));
@@ -736,7 +761,7 @@ export function Anchors({ card, boxRef, enabled, resetAt = 0, sent = NONE }) {
   const measured = placedNow === marks && marks.length > 0;
   const unplacedWaiting = measured ? list.map((r, i) => i).filter((i) => !marks[i]) : [];
   const unplacedSent = measured ? sent.map((r, i) => i).filter((i) => !marks[list.length + i]) : [];
-  const editLabels = draft ? { label: `${EDIT_LABEL}${quoteName(draft.quote)}`, fieldLabel: `Change the comment on${quoteName(draft.quote)}`, action: 'Save comment' } : {};
+  const labels = draft ? editLabels(draft.quote) : {};
 
   return h('div', { className: 'anchors' },
     enabled && placedNow.map((m, i) => m && h(MarkKey, {
@@ -750,7 +775,7 @@ export function Anchors({ card, boxRef, enabled, resetAt = 0, sent = NONE }) {
       ...formProps, left: draft.formLeft, top: draft.formTop, width: draft.formWidth,
     }),
     enabled && formProps && editAt && h(AnchorForm, {
-      ...formProps, ...editLabels, ...popoverAt(editAt, frameWidth), popover: true,
+      ...formProps, ...labels, ...popoverAt(editAt, frameWidth), popover: true,
       onRemove: () => remove(editing),
     }),
     enabled && viewAt && h(SentRemark, { ...popoverAt(viewAt, frameWidth), remark: sent[viewing], onClose: () => setViewing(-1) }),
@@ -758,7 +783,7 @@ export function Anchors({ card, boxRef, enabled, resetAt = 0, sent = NONE }) {
       list: unplacedWaiting.map((i) => list[i]), away: unplacedWaiting.map((i) => away[i]),
       onRemove: (k) => remove(unplacedWaiting[k]), onEdit: (k) => edit(unplacedWaiting[k]), hold: holds,
       editing: editing !== undefined && !editAt ? unplacedWaiting.indexOf(editing) : undefined,
-      form: formProps && editing !== undefined && !editAt ? h(AnchorForm, { ...formProps, ...editLabels, inline: true }) : null,
+      form: formProps && editing !== undefined && !editAt ? h(AnchorForm, { ...formProps, ...labels, inline: true }) : null,
       head: 'Comments on words the card no longer shows, waiting with the answer',
     }),
     enabled && unplacedSent.length > 0 && h(AnchorList, { list: unplacedSent.map((i) => sent[i]), away: unplacedSent.map((i) => away[list.length + i]), head: 'Comments on words the card no longer shows, sent with the answer' }));
@@ -832,8 +857,9 @@ export function AnchorForm({ quote, left, top, width, caret, popover = false, on
 }
 
 /** The remarks a card waits with, each under the words it quotes, with Edit and Remove beside each one. A remark whose
- * words the agent revised away says so, and keeps its quote: the agent still reads which words the comment was about. */
-export function AnchorList({ list, away = [], onRemove, onEdit, editing, form, hold = false, head }) {
+ * words the agent revised away says so, and keeps its quote: the agent still reads which words the comment was about.
+ * `place` is what each remark says about where its words are, for a surface the page cannot look into. */
+export function AnchorList({ list, away = [], onRemove, onEdit, editing, form, hold = false, head, place }) {
   if (!list.length) return null;
   return h('div', { className: 'anchor-list' },
     h('div', { className: 'anchor-head' }, head ?? `Your ${list.length} comments on the text, waiting with the answer`),
@@ -842,6 +868,7 @@ export function AnchorList({ list, away = [], onRemove, onEdit, editing, form, h
         ? form
         : [h('div', { className: 'anchor-quote', key: 'quote' }, shownQuote(r)),
           h('div', { className: 'anchor-text', key: 'text' }, r.text),
+          place && h('div', { className: 'anchor-place', key: 'place' }, place),
           away[i] && h('div', { className: 'anchor-gone', key: 'gone' }, 'These words are no longer on the card. Your comment keeps the quote, and the agent reads it with the text it was about.')],
       h('div', { className: 'anchor-actions' },
         onEdit && i !== editing && h('button', { type: 'button', className: 'btn small', disabled: hold, 'aria-label': `Edit the comment on${quoteName(r.quote)}`, onClick: () => onEdit(i) }, 'Edit'),

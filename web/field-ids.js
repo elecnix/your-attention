@@ -2,7 +2,7 @@
 // card id, the card version, the form's position in the source the page draws, the field name and the option, so every
 // reader derives the same ID, and a patch, which bumps the version, changes every ID of the card. The page, the terminal
 // client and the agent's client share this file. It touches no browser API.
-import { cardSource, optionId, optionValue, parseSource } from './answers.js';
+import { cardSource, optionId, optionValue, parseSource, readableCard } from './answers.js';
 
 /** Characters per ID. 64 to the power 4 is 2^24 values. */
 export const ID_CHARS = 4;
@@ -114,7 +114,7 @@ export function cardFields(card) {
     return out;
   };
   const list = [];
-  forms(card).forEach((f, pos) => {
+  forms(readableCard(card)).forEach((f, pos) => {
     const base = [card.id, String(card.version), String(pos)];
     const formId = id(base);
     list.push({ id: formId, name: f.name, kind: 'form' });

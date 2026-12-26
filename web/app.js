@@ -5,7 +5,7 @@ import { addressWithKey, hashWithoutKey } from './inbox-key.js';
 import { PinForm, PinUnlock, lockTab, neverAsk } from './pin.js';
 import { BarTipButton, PasskeysLink, SettingsPane } from './settings.js';
 import { clearPasted, installPaste, pastedImages } from './paste-images.js';
-import { ImageZoomHost, StartLine, OneTimeCodesLink, Approvals, AgentMessageDialog, AgentPin, AgentSendIcon, CardHeader, CardProse, GrantRevoke, CodeSignIn, Attachments, BroadcastForm, CardView, ClosedCard, DevicesLink, DrawFaults, drawFaultsOf, HtmlCard, LinkedText, NotifyToggle, openSession, openSessionLink, PhoneLink, PinMove, SecretHoldings, TagPin, UsageNotice, AllAgents, ForwardDialog, MAX_FORWARD_NOTE, answerValues, approvalValues, forgetComment, forgetDrafts, holdsSealedField, unsentComment, forgetSecrets, refusePrivileged, sealSecrets, secretFieldsOf, useTelemetry, describe, hasCommentField, formValues, presenceOf, recommendedOptions, waitingAnswer } from './components.js';
+import { ImageZoomHost, StartLine, OneTimeCodesLink, Approvals, AgentMessageDialog, AgentPin, AgentSendIcon, CardBoundary, CardHeader, CardProse, GrantRevoke, CodeSignIn, Attachments, BroadcastForm, CardView, ClosedCard, DevicesLink, Drawn, DrawFaults, drawFaultsOf, HtmlCard, LinkedText, NotifyToggle, openSession, openSessionLink, PhoneLink, PinMove, SecretHoldings, TagPin, UsageNotice, AllAgents, ForwardDialog, MAX_FORWARD_NOTE, answerValues, approvalValues, forgetComment, forgetDrafts, holdsSealedField, unsentComment, forgetSecrets, refusePrivileged, sealSecrets, secretFieldsOf, useTelemetry, describe, hasCommentField, formValues, presenceOf, recommendedOptions, waitingAnswer } from './components.js';
 import { CardMarks, PresencePill } from './card-marks.js';
 import { after, agentName, beside, broomTip, buildQueue, closedIcon, closedTip, drawnCards, searchCount, groupByFits, handedOver, handledOutcome, messageMark, movePin, notifies, outboxMark, reassignments, samePin, BROOM_STATES, SECTION_ID, triageNote, withMoves } from './queue.js';
 import { knownIds, sweepKey } from './notices.js';
@@ -1239,6 +1239,7 @@ export function App() {
   } else if (!detail || !detail.card) {
     main = h('div', { className: 'focus-card done', 'aria-busy': 'true' }, `Loading ${current.title}…`);
   } else {
+    const draw = () => {
     const a = detail.answer;
     // The secrets this agent holds, from the reply's own list of live records, less the ones the person forgot here.
     const heldSecrets = (current.heldSecrets || []).filter((s) => s.state === 'live' && !(forgottenSecrets[current.id] || []).includes(s.id));
@@ -1276,6 +1277,8 @@ export function App() {
     const beforeSend = revised || approvals ? h(React.Fragment, null, revised, approvals) : null;
     // A form with no comment field, and a card that takes no answer, show them where the form is or would be.
     const inForm = !current.archivedAt && !(current.broadcast && !current.closed) && (current.html !== undefined || hasCommentField(current));
+    // The remarks on the card's own words and the ones on its HTML page are two lists of the same answer.
+    const remarks = { sent: a ? a.comments : undefined, resetAt: a ? a.savedAt : 0, enabled: !current.archivedAt && !current.broadcast && current.closed?.kind !== 'dismissed' };
     const card = h('div', { className: 'focus-card', 'data-card': current.id, onInputCapture: () => begin(current), onClickCapture: (e) => { if (e.target instanceof Element && e.target.closest('[role="radio"], [role="checkbox"]')) begin(current); }, ref: (el) => {
       cardBoxRef.current = el;
       if (!el || scrollToRef.current !== current.id) return;
@@ -1340,13 +1343,13 @@ export function App() {
       current.attachments && h(Attachments, { files: current.attachments, card: current.id }),
       // The remarks on the card's text, each under the words it quotes, so the person sees what the answer will carry before
       // the form that sends it. The icon they add one with is drawn over the selection itself.
-      h(Anchors, { key: `anchors:${current.id}`, card: current, boxRef: cardBoxRef, sent: a ? a.comments : undefined, resetAt: a ? a.savedAt : 0, enabled: !current.archivedAt && !current.broadcast && current.closed?.kind !== 'dismissed' }),
+      h(Anchors, { key: `anchors:${current.id}`, card: current, boxRef: cardBoxRef, ...remarks }),
       !inForm && beforeSend,
       current.archivedAt ? null
         : current.broadcast && !current.closed
         ? h(BroadcastForm, { key: current.id, card: current, cards: state.cards, presence: state.presence, guidance: state.guidance, onDone: skip, onSkip: skip, onDismiss: (comment) => dismiss(current, {}, comment) })
         : current.html !== undefined
-        ? h(HtmlCard, { key: current.id, card: current, onOpenError: openFailed(current.id), beforeComment: beforeSend, onBegin: () => begin(current), onSkip: skip, answerStays: () => answerStays(current),
+        ? h(HtmlCard, { key: current.id, card: current, remarks, onOpenError: openFailed(current.id), beforeComment: beforeSend, onBegin: () => begin(current), onSkip: skip, answerStays: () => answerStays(current),
           onForward: offersForward(current) ? (values, comment) => passOn(current, 'forward', values, comment) : undefined,
           onHandOver: offersHandOver(current) ? (values, comment) => passOn(current, 'hand-over', values, comment) : undefined, allowed: !!(state.settings && state.settings.allowHtml), onAnswer: async (values, comment, { fromFrame = false } = {}) => {
           const images = pastedImages.payload(current.id);
@@ -1376,19 +1379,21 @@ export function App() {
         h(Icon, { name: 'read', cls: 's read', dim: !a.readAt, tip: a.readAt ? `Read by the agent at ${time(a.readAt)}` : 'Not read by the agent yet' }),
         !a.readAt && h('button', { className: 'btn', onClick: () => api(`${BASE}v1/cards/${current.id}/force`, {}) }, a.forcedAt ? `Force-sent at ${time(a.forcedAt)}. Send again` : 'Force-send')),
       backlinks.length > 0 && h('div', { className: 'chain' }, 'Linked from ', backlinks.map((c, i) => h(React.Fragment, { key: c.id }, i ? ', ' : '', h('a', { onClick: () => open(c.id) }, c.title)))),
-      prev && h('details', { className: 'earlier', 'data-card': prev.id },
+      prev && h(CardBoundary, { card: prev, line: 'The page couldn\'t draw the card before this one.' }, h(Drawn, { draw: () => h('details', { className: 'earlier', 'data-card': prev.id },
         h('summary', null, 'The card before this one, and your answer'),
         h('div', { className: 'turn' },
           h('h4', null, h('a', { onClick: () => open(prev.id) }, prev.title)),
           prev.text && h(DrawFaults.Provider, { value: drawFaultsOf(prev) }, h(LinkedText, { ...links, text: prev.text, diagrams: prev.kind !== 'system' })),
-          h('div', { className: 'ans' }, prevDetail.answer ? describe(prev, prevDetail.answer) : 'You did not answer it.'))));
+          h('div', { className: 'ans' }, prevDetail.answer ? describe(prev, prevDetail.answer) : 'You did not answer it.'))) })));
     // A diagram or a body the page cannot draw goes back to the card's agent.
-    main = h(DrawFaults.Provider, { value: drawFaultsOf(current) }, s === 'closed'
+    return h(DrawFaults.Provider, { value: drawFaultsOf(current) }, s === 'closed'
       // The summary has the closure as soon as the state does, before the whole card arrives again. In focus mode the card
       // stays open under its closed line, since the person is reading it.
       ? h(ClosedCard, { key: `closed:${current.id}`, closed: current.closed || shown.closed, card: current, onNext: skip, animate: !!closing[current.id], open: !!current.archivedAt || !!focusMode,
         ...(current.archivedAt || current.broadcast ? {} : { onSendLate: (draft) => sendLate(current, draft), onDiscardLate: () => discardLate(current) }) }, card)
       : card);
+    };
+    main = h(CardBoundary, { card: current, onDismiss: () => dismiss(current, {}, '') }, h(Drawn, { draw }));
   }
 
   return h(React.Fragment, null,

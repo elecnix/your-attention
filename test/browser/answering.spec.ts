@@ -275,7 +275,7 @@ test('an HTML card stays hidden until the owner allows it, then answers from its
   const frame = await htmlCardFrame(page);
   await frame.locator('#b').click();
   // A click inside the card within five seconds of one on the page waits for the page's own activation to end.
-  await expect(page.locator('.html-checking')).toHaveText('Waiting for your click to finish, so an agent cannot answer as you.');
+  await expect(page.locator('.html-checking')).toHaveText('Checking that this came from you, so an agent cannot answer as you. This takes a few seconds.');
   await expect.poll(async () => (await inbox.state()).answers['html']?.values, { timeout: 10_000 }).toEqual({ colour: 'blue' });
   await expect(page.locator('.html-checking')).toHaveCount(0);
 });

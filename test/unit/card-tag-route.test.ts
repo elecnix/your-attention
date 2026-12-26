@@ -14,6 +14,33 @@ async function setup() {
 const tag = (call: (method: string, path: string, opts?: { token?: string; body?: unknown }) => Promise<Response>, token: string, id: string, tags: Record<string, string>) =>
   call('POST', `/v1/cards/${id}/tags`, { token, body: { tags } });
 
+describe('a post whose tags are not an object', () => {
+  it('is refused like the other two tag writes, and stores no card', async () => {
+    const { call, agentA } = await setup();
+    for (const tags of [['urgent'], 'ops', '', 7, true, false]) {
+      const res = await call('POST', '/v1/cards', { token: agentA, body: { id: 'c1', agent: 'a', title: 'q', tags } });
+      assert.equal(res.status, 400, JSON.stringify(tags));
+      assert.equal(((await res.json()) as { error: string }).error, 'tags must be an object of tag keys and values');
+    }
+    assert.equal((await call('GET', '/v1/cards/c1', { token: agentA })).status, 404);
+  });
+
+  it('leaves a card as it was when a repost sends one', async () => {
+    const { call, post, agentA } = await setup();
+    await post(agentA, { id: 'c1', title: 'q', tags: { repo: 'acme/api' } });
+    const res = await call('POST', '/v1/cards', { token: agentA, body: { id: 'c1', agent: 's1', title: 'again', tags: ['urgent'] } });
+    assert.equal(res.status, 400);
+    const { card } = (await (await call('GET', '/v1/cards/c1', { token: agentA })).json()) as { card: Card };
+    assert.deepEqual([card.title, card.version, card.tags], ['q', 1, { repo: 'acme/api' }]);
+  });
+
+  it('takes a post with no tags, or with null for them', async () => {
+    const { post, agentA } = await setup();
+    assert.equal((await post(agentA, { id: 'c1', title: 'q' })).tags, undefined);
+    assert.equal((await post(agentA, { id: 'c2', title: 'q', tags: null })).tags, undefined);
+  });
+});
+
 describe('tagging a card that is already posted', () => {
   it('gives a card with no tags its first one, and a search finds it by that tag at once', async () => {
     const { call, post, agentA } = await setup();

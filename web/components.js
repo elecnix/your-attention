@@ -22,6 +22,9 @@ import { agentGroups, agentList, harnessName, searchAgents, visibleAgents, works
 import { linkOutcome } from './details.js';
 import { ZOOM_IMAGE_EVENT, drawStrips, onPastedChange, pastedImages } from './paste-images.js';
 import { skipAria, skipTip } from './shortcuts.js';
+import { newNonce, selectionScript } from './frame-selection.js';
+import { HtmlRemarks } from './html-remarks.js';
+import { settleMs } from './remarks.js';
 import { frameFont, frameFontStyle, loadFrameFont } from './frame-font.js';
 
 export { agentName, answerValues, approvalValues, cardSource, describe, formValues, parseSource, presenceOf, recommendedOptions, secretFieldsOf, triageState, waitingAnswer };
@@ -449,6 +452,31 @@ const parseOnlyLibrary = () => (parseOnly ??= library.extend({ components: { ove
 /** Reads a body with the OpenUI parser, as the inbox does, and draws nothing. */
 function BodyCheck({ body, onParsed }) {
   return h('div', { hidden: true, 'data-body-check': '' }, h(Renderer, { response: body, library: parseOnlyLibrary(), onParseResult: (p) => p && p.meta && onParsed(p) }));
+}
+
+/** Draws what `draw` returns. What it computes then runs inside the boundary above it, which App's own render is not. */
+export const Drawn = ({ draw }) => draw();
+
+/** Keeps a card the page cannot draw from taking the queue, the bar and every other card with it. The line that stands in
+ * its place still dismisses it, and `line` replaces the whole stand-in where the card is only part of another's pane.
+ * Opening another card, or a new version of this one, draws again. Nothing goes to the card's agent: the fault may be the
+ * page's own, and a report would take a live question from the person. */
+export class CardBoundary extends React.Component {
+  state = { at: null, failed: false };
+  static getDerivedStateFromProps({ card }, state) {
+    const at = `${card.id}:${card.version}`;
+    return state.at === at ? null : { at, failed: false };
+  }
+  static getDerivedStateFromError() { return { failed: true }; }
+  render() {
+    const { card, line, onDismiss, children } = this.props;
+    if (!this.state.failed) return children;
+    if (line) return h('div', { className: 'note warn' }, line);
+    return h('div', { className: 'focus-card', 'data-card': card.id },
+      h('h2', { className: 'card-title' }, typeof card.title === 'string' ? card.title : ''),
+      h('div', { className: 'note warn', role: 'alert' }, 'The page couldn\'t draw this card.'),
+      !card.closed && h('button', { type: 'button', className: 'btn', onClick: onDismiss }, 'Dismiss'));
+  }
 }
 
 // One rendered card. Its initial state is read once, so later renders keep what you typed.
@@ -1296,7 +1324,7 @@ export function AgentMessageDialog({ agent, name, onClose, onSent }) {
       error && h('p', { className: 'note warn', role: 'alert' }, error),
       h('div', { className: 'agent-compose-actions' },
         h('button', { type: 'submit', className: 'btn primary', disabled: busy || (!draft && !pasted.length) }, busy ? 'Sending\u2026' : 'Send'),
-        h('button', { type: 'button', className: 'btn', onClick: () => ref.current?.close() }, 'Cancel'))));
+        h('button', { type: 'button', className: 'btn', onClick: () => { ref.current?.close(); onClose(); } }, 'Cancel'))));
 }
 
 /** One icon of the card's action group: its name is its tooltip and its label, as the focus toggle's is. */
@@ -1464,7 +1492,7 @@ export function ForwardDialog({ card, state, onClose, onForwarded, mode = 'forwa
     error && h('p', { className: 'note warn', role: 'alert' }, error),
     h('div', { className: 'qr-actions' },
       h('button', { type: 'button', className: 'btn primary', disabled: !picked || busy, onClick: send }, busy ? (handOver ? 'Handing over…' : 'Forwarding…') : (handOver ? 'Hand over' : 'Forward')),
-      h('button', { type: 'button', className: 'btn', onClick: () => ref.current?.close() }, 'Cancel')));
+      h('button', { type: 'button', className: 'btn', onClick: () => { ref.current?.close(); onClose(); } }, 'Cancel')));
 }
 
 /** The paper plane at the end of a pinned agent's name: a click opens the composer for that agent, so the person writes
@@ -1890,8 +1918,10 @@ export function Approvals({ card, answer, picks, edits, onToggle, onEdit }) {
 }
 
 // A card with the agent's own HTML. It shows only when the owner allows HTML cards, or asks to see this one.
-export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, onForward, onHandOver, onOpenError, answerStays, beforeComment = null, onBegin }) {
+export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, onForward, onHandOver, onOpenError, answerStays, beforeComment = null, onBegin, remarks = {} }) {
   const ref = React.useRef(null);
+  // Each copy of the card's HTML reports its selection with a nonce of its own, so a message the last copy sent is ignored.
+  const nonce = React.useMemo(newNonce, [card.html]);
   // The comment draft belongs to the card, not its version, so a revision keeps what the person typed.
   const draftKey = `draft:${card.id}:comment`;
   const [comment, setComment] = React.useState(() => store.get(draftKey) || '');
@@ -1907,8 +1937,11 @@ export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, onForward
   const fontStyle = React.useMemo(() => font && frameFontStyle(font, card.html), [font, card.html]);
   const [checking, setChecking] = React.useState(0);
   const [refused, setRefused] = React.useState(false);
+  // How many times the page took the focus back from the card since the person last moved on. Each time draws its line anew,
+  // so a screen reader says it again.
+  const [moved, setMoved] = React.useState(0);
   const place = React.useRef(null);
-  const { halted, away, showAgain } = useFrameFocus({ frameRef: ref, card, drawn: fontStyle !== null && (always || once === card.id), lastGesture: () => pageGestureAt, activationMs: ACTIVATION_MS, onReturn: () => setRefused(true) });
+  const { halted, often, onApprove, away, returning, showAgain } = useFrameFocus({ frameRef: ref, card, drawn: fontStyle !== null && (always || once === card.id), lastGesture: () => pageGestureAt, activationMs: ACTIVATION_MS, placeRef: place, onReturn: () => setRefused(true), onMoved: (back) => setMoved((n) => (back ? n + 1 : 0)) });
   // The form as the card last reported it, for a frame the page put away and for the one that follows it.
   const form = React.useRef(null);
   const formAtLoad = React.useRef(undefined);
@@ -1969,7 +2002,7 @@ export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, onForward
     };
     window.addEventListener('message', listen);
     // A held message of this version is dropped, so its waiting line goes with it.
-    return () => { live = false; stopSampling(); setChecking(0); setRefused(false); window.removeEventListener('message', listen); };
+    return () => { live = false; stopSampling(); setChecking(0); setRefused(false); setMoved(0); window.removeEventListener('message', listen); };
   }, [card.id, card.version]);
   const allow = (on) => { setAlways(on); setAllowHtml(on); };
   // Send answer takes what the frame's form holds, or what it last held when the page put the frame away or stopped it, or
@@ -1985,8 +2018,9 @@ export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, onForward
   });
   const footer = h('div', { className: 'html-answer' },
     beforeComment,
-    checking > 0 && h('p', { className: 'muted html-checking', role: 'status' }, 'Waiting for your click to finish, so an agent cannot answer as you.'),
-    refused && !checking && h('p', { className: 'muted html-refused', role: 'status' }, 'The page could not confirm that this came from your click in the card. Click again, or use Send answer below.'),
+    checking > 0 && h('p', { className: 'muted html-checking', role: 'status' }, 'Checking that this came from you, so an agent cannot answer as you. This takes a few seconds.'),
+    refused && !checking && h('p', { className: 'muted html-refused', role: 'status' }, 'The page could not confirm that this came from you. Press the button in the card again, or use Send answer below.'),
+    moved > 0 && !halted && !away && h('p', { key: `moved-${moved}`, className: 'muted html-moved', role: 'status' }, 'The keyboard is back on the page, not in the card. Press Tab to go into the card, or use Send answer below.'),
     h('label', null, 'Comment', h('textarea', { rows: 3, value: comment, placeholder: 'Anything to add?', onChange: (e) => { setComment(e.target.value); store.set(draftKey, e.target.value); draftsChanged(); } })),
     h('div', { className: 'html-answer-actions' },
       h('button', { type: 'button', className: 'btn primary', onClick: async () => { setRefused(false); if (await onAnswer(await collect(), comment.trim())) store.del(draftKey); } }, 'Send answer'),
@@ -2004,11 +2038,15 @@ export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, onForward
   return h(React.Fragment, null,
     // The new tab leaves the sandbox, so the linked page works as it does anywhere. It opens without a reference back to this page.
     // Tab does not stop on this group. It takes the focus when the button that brings the page back goes away.
-    h('div', { ref: place, className: 'html-page', role: 'group', 'aria-label': 'The card\'s page', tabIndex: -1 },
-    halted && h('div', { className: 'note warn html-stopped', role: 'status' }, 'This page took the keyboard from the inbox, so the inbox stopped it. What you typed is still here.',
+    h(HtmlRemarks, { key: 'remarks', card, frameRef: ref, nonce, shown: fontStyle !== null && !halted && !away, ...remarks }, h('div', { ref: place, className: 'html-page', role: 'group', 'aria-label': 'The card\'s page', tabIndex: -1 },
+    halted && returning && h('div', { key: 'returning', className: 'note html-returning', role: 'alert' }, 'This card took the keyboard right after you showed it. The inbox hid it. Stay here, and it comes back in a few seconds. What you typed is still here.'),
+    halted && !returning && h('div', { key: 'stopped', className: 'note warn html-stopped', role: 'alert' },
+      often ? 'This card kept taking the keyboard, so the inbox hid it.' : 'The keyboard moved into this page without a click or the Tab key, so the inbox stopped it.',
+      ' What you typed is still here. To use the page, show it again and press Tab.',
+      onApprove && h('span', null, ' The focus went back to Approve, so check it before you send.'),
       h('button', { type: 'button', className: 'btn', onClick: () => { showAgain(); place.current.focus({ preventScroll: true }); } }, 'Show the page again')),
     away && !halted && h('div', { className: 'note html-away', style: height ? { height: `calc(${height}px + 2px)` } : undefined }, 'The card\'s page is away while you type here, and comes back when you leave this field.'),
-    fontStyle !== null && !halted && !away && h('iframe', { ref, onLoad: (e) => { ready.current = true; e.target.contentWindow.postMessage({ yourAttention: 'fill', values: form.current }, '*'); }, className: 'html-card', style: height ? { height: `calc(${height}px + 2px)` } : undefined, sandbox: 'allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox', srcDoc: FRAME_POLICY + FRAME_LINKS + FRAME_BRIDGE + fontStyle + card.html + frameTheme(), title: card.title })),
+    fontStyle !== null && !halted && !away && h('iframe', { ref, onLoad: (e) => { ready.current = true; e.target.contentWindow.postMessage({ yourAttention: 'fill', values: form.current }, '*'); }, className: 'html-card', style: height ? { height: `calc(${height}px + 2px)` } : undefined, sandbox: 'allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox', srcDoc: FRAME_POLICY + FRAME_LINKS + selectionScript(nonce, settleMs()) + FRAME_BRIDGE + fontStyle + card.html + frameTheme(), title: card.title }))),
     always
       ? h('button', { type: 'button', className: 'link html-off', onClick: () => { setOnce(null); allow(false); } }, 'Stop showing HTML cards')
       : h('button', { type: 'button', className: 'link html-off', onClick: () => allow(true) }, 'Always show HTML cards'),
@@ -2330,6 +2368,15 @@ export function StartLine({ card, start, presence, answer }) {
     error && h('span', { className: 'start-error' }, error));
 }
 
+/** A host name that means the computer the browser runs on. */
+const OWN_COMPUTER = /^(localhost|127(\.\d{1,3}){3}|\[::1\]|0\.0\.0\.0)$/;
+
+/** Whether an address is plain http that crosses a network, where whoever watches it reads what the browser sends. */
+function plainHttpOnNetwork(address) {
+  const { protocol, hostname } = new URL(address);
+  return protocol === 'http:' && !OWN_COMPUTER.test(hostname) && !hostname.endsWith('.localhost');
+}
+
 // The inbox address as a QR code, to open the inbox on a phone. The code in the QR signs one phone in once, within five
 // minutes. The same link shows under the QR, with a button that copies it, for a phone whose camera opens the wrong
 // browser. A short code goes with it, to type where no link can be pasted, such as an iPhone Home Screen app.
@@ -2339,7 +2386,7 @@ export function PhoneLink() {
   const [copied, setCopied] = React.useState(null);
   const ref = React.useRef(null);
   // A phone cannot reach an address that names this computer itself, so your own inbox gives its network addresses.
-  const local = /^(localhost|127(\.\d{1,3}){3}|\[::1\]|0\.0\.0\.0)$/.test(location.hostname);
+  const local = OWN_COMPUTER.test(location.hostname);
   const [network, setNetwork] = React.useState([]);
   // A sealed inbox's address carries this browser's key after the #, so the phone opens it as well as signs in.
   const plainAddress = (local && network[0] ? network[0] : location.origin) + location.pathname;
@@ -2394,6 +2441,7 @@ export function PhoneLink() {
         h('path', { d: 'M7 12.5h2', strokeLinecap: 'round' }))),
     open && h(BarDialog, { dialogRef: ref, className: 'dialog-frame', titleId: 'qr-title', title: 'Open this inbox on your phone', onClose: close },
       h('p', null, 'Scan the code with the phone camera. The phone opens the inbox signed in.'),
+      plainHttpOnNetwork(link) && h('p', { className: 'note warn http-warning' }, 'Over http://, anyone watching the network can reuse this device\'s access to the inbox. Use it only on a trusted network, or encrypt with the hosted inbox or an https relay.'),
       h('div', { className: 'qr' }, qr && qr.failed
         ? h('p', { className: 'qr-failed' }, 'The QR code did not load. Copy the link below instead.')
         : qr && qr.drawn
@@ -2469,7 +2517,17 @@ export function BarDialog({ dialogRef, className, titleId, title, onClose, data,
     const box = dialogRef.current && dialogRef.current.getBoundingClientRect();
     return !!box && (e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom);
   };
-  return h('dialog', { ref: dialogRef, className, onClose, 'aria-labelledby': titleId, ...data,
+  // Escape closes a modal dialog at once, but its `close` event comes later. An Enter pressed in between, on the button
+  // that has the focus again, would find the dialog still open in the page's state and be lost. So Escape closes on
+  // `cancel`, before the browser does. `close` stays for a close that sends no `cancel`. A `cancel` that bubbles up from
+  // inside, such as from a file picker closed with no choice, is not the dialog's own.
+  const cancel = (e) => {
+    if (e.target !== e.currentTarget) return;
+    e.preventDefault();
+    e.currentTarget.close();
+    onClose();
+  };
+  return h('dialog', { ref: dialogRef, className, onClose, onCancel: cancel, 'aria-labelledby': titleId, ...data,
     onMouseDown: (e) => { if (dialogRef.current) dialogRef.current.dataset.pressOutside = outside(e) ? '1' : ''; },
     onClick: (e) => {
       // The press that ends here is spent whatever comes of it, so no later click inherits it.

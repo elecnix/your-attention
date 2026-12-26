@@ -1,8 +1,9 @@
 // Card features from the batch of principles about the card model.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { DEFAULT_GUIDANCE, DEFAULT_GUIDANCE_VERSION, Inbox, InboxError, MAX_CARD_BYTES, PRESENCE_GRACE_MS, MAX_SOURCE_BYTES, MAX_VERSIONS, MAX_WEBHOOKS, MIN_FILE_CHARGE, ORPHAN_MS, PRESENCE_KEEP_MS, PAIRING_KEEP_MS, SIGN_IN_CODE_TTL_MS, SIGN_IN_GUESS_WINDOW_MS, MAX_WRONG_SIGN_IN_CODES, guidanceTextOnly, publicCard, type Caller } from '../../src/core/inbox.ts';
+import { DEFAULT_GUIDANCE, DEFAULT_GUIDANCE_VERSION, Inbox, InboxError, MAX_CARD_BYTES, PRESENCE_GRACE_MS, MAX_SOURCE_BYTES, MAX_VERSIONS, MAX_WEBHOOKS, ORPHAN_MS, PRESENCE_KEEP_MS, PAIRING_KEEP_MS, SIGN_IN_CODE_TTL_MS, SIGN_IN_GUESS_WINDOW_MS, MAX_WRONG_SIGN_IN_CODES, guidanceTextOnly, publicCard, type Caller } from '../../src/core/inbox.ts';
 import { MemoryBlobs, MemoryStorage } from '../../src/core/storage.ts';
+import { MIN_FILE_CHARGE } from '../../src/core/uploads.ts';
 import type { AgentEvent, Card } from '../../src/core/types.ts';
 import { guidanceDiff } from '../../web/answers.js';
 import { SHORT_CODE_ALPHABET, SHORT_CODE_LENGTH } from '../../src/core/sign-in.ts';

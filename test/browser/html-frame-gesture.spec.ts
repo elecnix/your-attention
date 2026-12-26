@@ -1,7 +1,8 @@
 // An HTML card's frame acts for the person only after a click, a tap or a key press inside the card.
-import { expect, test, type Locator, type Page } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { sending } from '../unit/typing-fixture.ts';
 import { startInbox, type TestInbox, htmlCardFrame } from './inbox.ts';
+import { centre, consoleLines, ignored, pastLoadWindow, REFUSED } from './frame-gesture.ts';
 
 let inbox: TestInbox;
 const typed: [string, string][] = [];
@@ -13,18 +14,7 @@ test.beforeEach(async () => {
 test.afterEach(async () => { await inbox.close(); });
 
 const PDF = { src: `data:application/pdf;base64,${Buffer.from('%PDF-1.4\n%%EOF\n').toString('base64')}`, name: 'doc.pdf' };
-const REFUSED = 'The page could not confirm that this came from your click in the card. Click again, or use Send answer below.';
-const WAITING = 'Waiting for your click to finish, so an agent cannot answer as you.';
-
-/** The page's console lines, as they arrive. */
-function consoleLines(page: Page): string[] {
-  const lines: string[] = [];
-  page.on('console', (m) => lines.push(m.text()));
-  return lines;
-}
-
-/** The lines that say the page ignored a message of this card's frame, for this reason. */
-const ignored = (lines: string[], id: string, why: string) => lines.filter((l) => l.includes('no user activation') && (l.match(new RegExp(`card ${id} \\(([^)]*)\\)`))?.[1] ?? '').split(', ').includes(why));
+const WAITING = 'Checking that this came from you, so an agent cannot answer as you. This takes a few seconds.';
 
 /** Open the page with no gesture at all. Playwright's own checks on the page, such as a locator's wait, give the page a
  * user activation that no event shows, so a test that proves an answer is ignored reads only the console and the inbox. */
@@ -32,40 +22,6 @@ const openUntouched = (page: Page) => page.goto(`${inbox.server.url}/#token=${in
 
 /** Let the activation of the page's load run out, so the next click inside the card is the only gesture that counts. */
 const afterLoad = (page: Page) => page.waitForTimeout(5_500);
-// The page refuses a click in the card within a quarter second of its load, by design (see SPEC.md, the html field), so
-// a test that clicks at machine speed waits out that quarter second first.
-const pastLoadWindow = (page: Page) => page.waitForFunction(() => {
-  const nav = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
-  return !!nav && nav.loadEventEnd > 0 && performance.now() - nav.loadEventEnd > 300;
-});
-
-test('ignores an answer message sent without a user activation', async ({ page }) => {
-  const lines = consoleLines(page);
-  const html = "<p>Colour</p><script>yourAttention.answer({colour:'cerulean'},'teal note');setTimeout(function(){yourAttention.answer({colour:'vermilion'},'')},6500)</script>";
-  await inbox.agent.post({ id: 'no-gesture', agent: 's-gesture', title: 'Pick a colour', html, priority: 'now' });
-  await openUntouched(page);
-  await expect.poll(() => ignored(lines, 'no-gesture', 'no-focus').length).toBe(1);
-  await expect.poll(() => ignored(lines, 'no-gesture', 'not-active').length, { timeout: 10_000 }).toBe(1);
-  expect((await inbox.state()).answers['no-gesture']).toBeUndefined();
-  // The line names the card and the reason, never what the frame sent.
-  expect(lines.filter((l) => /cerulean|vermilion|teal note/.test(l))).toEqual([]);
-  await expect(page.locator('.html-refused')).toHaveText(REFUSED);
-});
-
-test('ignores an answer message sent while only the page itself holds a user activation', async ({ page }) => {
-  const lines = consoleLines(page);
-  const html = "<input id=i><script>yourAttention.answer({colour:'blue'},'');"
-    + "setTimeout(function(){document.getElementById('i').focus();yourAttention.answer({colour:'red'},'')},500)</script>";
-  await inbox.agent.post({ id: 'page-gesture', agent: 's-gesture', title: 'Pick a shade', html, priority: 'now' });
-  await inbox.agent.post({ id: 'first', agent: 's-gesture-2', title: 'Another card', text: 'Read me first.', priority: 'now' });
-  await openUntouched(page);
-  // The person's click on the queue activates the page, and the card's frame loads within that activation.
-  await page.locator('.q', { hasText: 'Pick a shade' }).click();
-  await expect.poll(() => ignored(lines, 'page-gesture', 'page-activation').length, { timeout: 15_000 }).toBe(1);
-  expect(ignored(lines, 'page-gesture', 'no-focus')).toHaveLength(1);
-  expect((await inbox.state()).answers['page-gesture']).toBeUndefined();
-  await expect(page.locator('.html-refused')).toHaveText(REFUSED);
-});
 
 test('ignores an answer message from a frame that is not the card', async ({ page }) => {
   await inbox.agent.post({ id: 'other-frame', agent: 's-gesture', title: 'Pick a size', html: '<p>Size</p>', priority: 'now' });
@@ -85,15 +41,6 @@ test('ignores an answer message from a frame that is not the card', async ({ pag
   expect((await inbox.state()).answers['other-frame']).toBeUndefined();
 });
 
-
-/** Where to click inside an element, measured before a test stops touching the page. Playwright's own checks give the
- * page a user activation that no event shows, so between the clicks a test reads only the console, requests and inbox. */
-async function centre(locator: Locator): Promise<{ x: number; y: number }> {
-  await locator.scrollIntoViewIfNeeded();
-  const box = await locator.boundingBox();
-  if (!box) throw new Error('nothing to click');
-  return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-}
 
 /** Click in the card within five seconds of using a field of the page: the click gives the focus back to the page. */
 async function leaveField(page: Page) {
@@ -205,17 +152,6 @@ test('a held answer ends with the refusal line when the person clicks into the P
   expect(lines.filter((l) => l.includes('card held-pdf ('))).toHaveLength(1);
   await expect(page.locator('.html-checking')).toHaveCount(0);
   expect(await page.evaluate(() => document.activeElement?.className)).toBe('pdf');
-});
-
-test('ignores a session link message sent without a user activation', async ({ page }) => {
-  const lines = consoleLines(page);
-  const focus: string[] = [];
-  page.on('request', (r) => { if (r.url().includes('/v1/focus')) focus.push(r.url()); });
-  const html = "<p>Pane</p><script>parent.postMessage({yourAttention:'session',href:'https://herdr.invalid/v1/pane/w1:p1'},'*')</script>";
-  await inbox.agent.post({ id: 'no-gesture-link', agent: 's-gesture', title: 'Look at a pane', html, priority: 'now' });
-  await openUntouched(page);
-  await expect.poll(() => ignored(lines, 'no-gesture-link', 'no-focus').length).toBe(1);
-  expect(focus).toEqual([]);
 });
 
 test('sends an answer message at once after a click inside the card, when the page has no gesture of its own', async ({ page }) => {

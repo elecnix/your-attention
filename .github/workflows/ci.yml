@@ -162,8 +162,13 @@ jobs:
       # neither image holds, so they would skip there and test nothing.
       - name: install age 1.4 and age-plugin-batchpass, for the secret age suites
         uses: ./.github/actions/setup-age
+      # en_CA and not fr_CA: its "p.m." moved a line wrap that fr_CA leaves alone, so en_CA catches that test (#677).
       - name: unit tests
-        run: npm run test:unit -- --test-reporter=tap --test-reporter-destination=${{ runner.temp }}/unit.tap --test-reporter=spec --test-reporter-destination=stdout
+        env:
+          LC_ALL: en_CA.UTF-8
+        run: |
+          node -e "const t = new Date(2026, 0, 1, 15).toLocaleTimeString(); console.log('Node writes a time as', t); if (!t.includes('p.m.')) { console.error('Node did not take LC_ALL=en_CA.UTF-8, so this job no longer tests another locale. Set on this step a locale that changes the line above, and change this check to match.'); process.exit(1); }"
+          npm run test:unit -- --test-reporter=tap --test-reporter-destination=${{ runner.temp }}/unit.tap --test-reporter=spec --test-reporter-destination=stdout
       - name: the secret age suites ran, rather than skipped
         run: node --disable-warning=ExperimentalWarning scripts/require-suites.ts "${{ runner.temp }}/unit.tap" "reading an age file" "the age source"
 
@@ -222,7 +227,7 @@ jobs:
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444  # v5.0.0
         with:
           node-version: 22
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           pattern: unit-tap-macos-*
           path: ${{ runner.temp }}/taps

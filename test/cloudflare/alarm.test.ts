@@ -4,11 +4,12 @@
 // pushing `now` while an earlier stage of the alarm threw. This file simulates the platform: it fires each alarm the
 // inbox sets, ticks a fake clock to it, and counts the runs over a simulated minute.
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { describe, it, type TestContext } from 'node:test';
 import { call, FakeSocket, init, openSocket, runtime } from './object-harness.ts';
 
 const { InboxObject } = await import('../../src/cloudflare/inbox-object.ts');
-const { STORAGE_HEADROOM } = await import('../../src/core/inbox.ts');
+const { SENT_KEEP_MS, STORAGE_HEADROOM } = await import('../../src/core/inbox.ts');
 
 type Rt = ReturnType<typeof runtime>;
 
@@ -132,6 +133,23 @@ describe('the alarm of the Durable Object', () => {
     } finally { log.restore(); }
   });
 
+  it('deletes the image of an old sent card in the run its 30 days set, with nothing else due', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: 1_000_000_000 });
+    const rt = runtime();
+    const obj = rt.make();
+    const owner = await init(obj);
+    const sent = await call(obj, 'POST', '/v1/send', owner, { agent: 'gone', text: 'look', images: [{ src: 'data:image/png;base64,AA==' }] });
+    assert.equal(sent.status, 201);
+    assert.equal(rt.blobs.size, 1);
+    const due = Date.now() + SENT_KEEP_MS;
+    await runFor(obj, rt, t, SENT_KEEP_MS - 1);
+    assert.deepEqual([rt.blobs.size, rt.alarm()], [1, undefined]);
+    await call(obj, 'GET', '/v1/state', owner);
+    assert.equal(rt.alarm(), due, 'the sent card sets the alarm');
+    await runFor(obj, rt, t, due - Date.now());
+    assert.equal(rt.blobs.size, 0);
+  });
+
   it('retries a deadline that stays overdue on a slow clock, and counts the overdue runs', async (t) => {
     const { rt, obj, owner } = await stuckInbox(t);
     t.mock.timers.tick(1_000);
@@ -163,6 +181,73 @@ describe('the alarm of the Durable Object', () => {
       }
       assert.deepEqual(past, [], `a request armed the alarm in the past, by ${past.slice(0, 3).join(', ')} ms`);
       assert.ok(runs >= 4 && runs <= 7, `the inbox woke ${runs} times in five minutes of requests for one stuck deadline`);
+    } finally { log.restore(); }
+  });
+
+  it('keeps a stuck deadline on its retry through hibernation, so a request does not arm it for now', async (t) => {
+    const { rt, obj } = await stuckInbox(t);
+    const timers = t.mock.timers as unknown as { tick: (ms: number) => void };
+    timers.tick(1_000);
+    const log = logged();
+    try {
+      const failed = Date.now();
+      await obj.alarm();
+      timers.tick(5_000);
+      await call(rt.make(), 'GET', '/v1/info');
+      assert.ok((rt.alarm() ?? 0) - failed >= 60_000, `the alarm is ${(rt.alarm() ?? 0) - failed} ms after the failed run`);
+    } finally { log.restore(); }
+  });
+
+  it('arms at once for a new deadline already past, though a retry waits, after hibernation too', async (t) => {
+    const { rt, obj } = await stuckInbox(t);
+    const timers = t.mock.timers as unknown as { tick: (ms: number) => void };
+    timers.tick(1_000);
+    const log = logged();
+    try {
+      await obj.alarm();
+      timers.tick(5_000);
+      // A socket that never signs in: a deadline of its own, newer than the failed run, and past once 11 seconds went.
+      await openSocket(obj, 'agent=s1&instance=i1');
+      timers.tick(11_000);
+      await call(rt.make(), 'GET', '/v1/info');
+      assert.ok((rt.alarm() ?? Infinity) <= Date.now(), `the alarm waits ${(rt.alarm() ?? 0) - Date.now()} ms`);
+    } finally { log.restore(); }
+  });
+
+  it('tries at once, after an open, what came due while the inbox was locked', async (t) => {
+    const { rt, obj, owner } = await stuckInbox(t);
+    const timers = t.mock.timers as unknown as { tick: (ms: number) => void };
+    const key = randomBytes(32).toString('base64url');
+    timers.tick(1_000);
+    const log = logged();
+    try {
+      await obj.alarm();
+      rt.db.prepare("DELETE FROM docs WHERE collection = 'messages'").run();
+      assert.equal((await call(obj, 'POST', '/v1/key', owner, { key })).status, 204);
+      // A socket that never signs in comes due after the failed run, and the locked alarm does not close it.
+      await openSocket(obj, 'agent=s1&instance=i1');
+      timers.tick(15_000);
+      const locked = rt.make();
+      await locked.alarm();
+      timers.tick(200);
+      assert.equal((await call(locked, 'POST', '/v1/key/open', owner, { key })).status, 204);
+      assert.ok((rt.alarm() ?? Infinity) <= Date.now() + 1_000, `the alarm waits ${(rt.alarm() ?? 0) - Date.now()} ms`);
+    } finally { log.restore(); }
+  });
+
+  it('forgets the stored retry once a run leaves nothing stuck', async (t) => {
+    const { rt, obj } = await stuckInbox(t);
+    const timers = t.mock.timers as unknown as { tick: (ms: number) => void };
+    const stored = () => rt.db.prepare("SELECT v FROM seal WHERE k = 'awake-retry'").all().length;
+    timers.tick(1_000);
+    const log = logged();
+    try {
+      await obj.alarm();
+      assert.equal(stored(), 1);
+      rt.db.prepare("DELETE FROM docs WHERE collection = 'messages'").run();
+      timers.tick(60_000);
+      await rt.make().alarm();
+      assert.equal(stored(), 0);
     } finally { log.restore(); }
   });
 
