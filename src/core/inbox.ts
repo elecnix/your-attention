@@ -629,6 +629,9 @@ interface OutboxItem {
   nextAt: number;
   /** A call is running, or a crash cut it off before its lease ended. */
   calling?: true;
+  /** Why the last call failed, when the webhook answered with a redirect. The card's answer shows it for as long as this
+   * call waits, so it goes with the call when the card moves, the webhook is removed or a later call ends otherwise. */
+  redirected?: string;
 }
 
 /** The id of an answer: the same on every webhook call that carries it, and new when the person changes the answer. */
@@ -1970,7 +1973,7 @@ export class Inbox {
     const gone = this.store.list<Subscription>('subscriptions').filter(match);
     for (const s of gone) {
       this.store.delete('subscriptions', s.id);
-      for (const d of this.store.list<OutboxItem>('outbox')) if (d.sub === s.id) this.store.delete('outbox', d.key);
+      for (const d of this.store.list<OutboxItem>('outbox')) if (d.sub === s.id) this.dropCall(d);
       const card = this.store.get<Card>('cards', `subscribe-${s.id}`);
       if (card) this.closeAs(card, 'resolved', outcome);
     }
@@ -2033,7 +2036,7 @@ export class Inbox {
       const answer = this.store.get<Answer>('answers', item.card);
       // The card went to another agent, the person changed the answer, or the agent read it already.
       if (!sub || sub.status !== 'approved' || !card || card.agent !== sub.agent || !this.tokenCarries(card, sub.token) || !answer || answer.savedAt !== item.savedAt || answer.readAt) {
-        this.store.delete('outbox', item.key);
+        this.dropCall(item);
         continue;
       }
       // An approval waits for the machine that types it, and the webhook gets one answer, with what became of it.
@@ -2056,8 +2059,9 @@ export class Inbox {
     if (answer && !answer.readAt) this.queueAnswer(card, answer, true);
   }
 
-  /** Record how a webhook call went: a 2xx marks the answer read, and anything else waits for the next retry. */
-  private called(item: OutboxItem, r: { ok: boolean; reason?: string }): void {
+  /** Record how a webhook call went: a 2xx marks the answer read, and anything else waits for the next retry. A redirect
+   * is kept with the call, since the next try meets it again until someone changes the webhook, and the card shows it. */
+  private called(item: OutboxItem, r: { ok: boolean; reason?: string; redirected?: true }): void {
     const now = this.now();
     const current = this.store.get<OutboxItem>('outbox', item.key);
     const sub = this.store.get<Subscription>('subscriptions', item.sub);
@@ -2086,14 +2090,22 @@ export class Inbox {
       return;
     }
     if (now - item.firstAt >= RETRY_GIVE_UP_MS) {
-      this.store.delete('outbox', item.key);
+      this.dropCall(current);
       this.store.put<Subscription>('subscriptions', sub.id, { ...sub, lastError: { at: now, reason: `${reason}; the inbox stopped trying after 24 hours` } });
       return;
     }
     const attempts = item.attempts + 1;
     this.store.put<Subscription>('subscriptions', sub.id, { ...sub, lastError: { at: now, reason } });
-    const { calling: _c, ...waiting } = current;
-    this.store.put<OutboxItem>('outbox', item.key, { ...waiting, attempts, nextAt: now + Math.min(RETRY_FIRST_MS * 2 ** (attempts - 1), RETRY_MAX_MS) });
+    const { calling: _c, redirected: before, ...waiting } = current;
+    const redirected = r.redirected ? `Not delivered: ${reason}.` : undefined;
+    this.store.put<OutboxItem>('outbox', item.key, { ...waiting, ...(redirected ? { redirected } : {}), attempts, nextAt: now + Math.min(RETRY_FIRST_MS * 2 ** (attempts - 1), RETRY_MAX_MS) });
+    if (redirected !== before) this.touchCard(item.card);
+  }
+
+  /** Forget a webhook call that is over. The redirect it met goes from the card with it, which the page reads again. */
+  private dropCall(item: OutboxItem): void {
+    this.store.delete('outbox', item.key);
+    if (item.redirected) this.touchCard(item.card);
   }
 
   getCard(id: string): Card {
@@ -4398,8 +4410,8 @@ export class Inbox {
     return this.settleSecret(record);
   }
 
-  /** Rewrite the card's summary, so its `rev` changes and a page that caches a card by revision fetches the record list
-   * again. A record's change alters what `GET /v1/cards/<id>` answers, which is a change to the card's detail. */
+  /** Rewrite the card's summary, so its `rev` changes and a page that caches a card by revision fetches its detail again. A
+   * secret record's change, or a webhook call's, alters what `GET /v1/cards/<id>` answers. */
   private touchCard(id: string): void {
     const card = this.store.get<Card>('cards', id);
     if (card) this.store.put('cards', id, card);
@@ -4644,13 +4656,14 @@ export class Inbox {
    * no stream can take, as `flush` decides it, and its `undelivered` or `held` says why. */
   deadLetters(): { card: Card; answer: Answer }[] {
     const waiting: { card: Card; answer: Answer }[] = [];
+    const redirects = this.redirects();
     for (const row of this.store.list<LiveCard>('live')) {
       if (!row.pending) continue;
       const answer = this.store.get<Answer>('answers', row.id);
       const card = this.store.get<Card>('cards', row.id);
       if (!answer || !card || answer.deliveredAt) continue;
       const to = recipient(card, answer);
-      if (to !== null && !this.streamsFor(card, to).length) waiting.push({ card, answer });
+      if (to !== null && !this.streamsFor(card, to).length) waiting.push({ card, answer: this.withRedirect(card.id, answer, redirects) });
     }
     return waiting;
   }
@@ -5805,7 +5818,8 @@ export class Inbox {
     const cards = this.store.list<CardSummary>('summaries').sort((a, b) => a.createdAt - b.createdAt)
       .map((c): CardSummary => (c.tags ? { ...c, tags: cleanTags(c.tags, limit) } : c));
     const answers: Record<string, AnswerSummary> = {};
-    for (const c of cards) if (c.answer) answers[c.id] = this.shownAnswer(c, c.answer);
+    const redirects = this.redirects();
+    for (const c of cards) if (c.answer) answers[c.id] = this.withRedirect(c.id, this.shownAnswer(c, c.answer), redirects);
     const { presence, hidden } = this.shownPresence(cards);
     const levels = this.priorities();
     const states: Record<string, CardState> = {};
@@ -5889,7 +5903,7 @@ export class Inbox {
     }
     return {
       card: fallback ? { ...shown, bodyFallback: fallback } : shown,
-      ...(answer ? { answer } : {}),
+      ...(answer ? { answer: this.withRedirect(id, answer, this.redirects()) } : {}),
       state: this.shownState(card, this.store.get<Presence>('presence', card.agent), answer),
       ...(summary ? { rev: summary.rev } : {}),
       // What this agent holds now, so the person sees it on a card they are already reading and can uncheck one.
@@ -5954,6 +5968,24 @@ export class Inbox {
   private shownAnswer<A extends Pick<Answer, 'savedAt' | 'readAt' | 'deliveredAt' | 'held'>>(card: Card | CardSummary, answer: A): A {
     if (answer.held || !this.answerHeld(card, answer)) return answer;
     return { ...answer, held: { at: this.now(), why: this.heldWhy(card) } };
+  }
+
+  /** The calls whose webhook answered with a redirect, by card, while the webhook they wait for still carries that card. */
+  private redirects(): Map<string, OutboxItem> {
+    const out = new Map<string, OutboxItem>();
+    for (const item of this.store.list<OutboxItem>('outbox')) {
+      const card = item.redirected ? this.store.get<Card>('cards', item.card) : undefined;
+      if (card && this.subscriptionFor(card)?.id === item.sub) out.set(item.card, item);
+    }
+    return out;
+  }
+
+  /** An answer whose webhook redirects, with that as the reason it waits. The hold an answer has when its agent is gone
+   * stays, since the outbox acts on it, and reads the same reason. */
+  private withRedirect<A extends Pick<Answer, 'savedAt' | 'deliveredAt' | 'held' | 'undelivered'>>(id: string, answer: A, redirects: Map<string, OutboxItem>): A {
+    const item = redirects.get(id);
+    if (!item?.redirected || answer.deliveredAt || item.savedAt !== answer.savedAt) return answer;
+    return answer.held ? { ...answer, held: { ...answer.held, why: item.redirected } } : { ...answer, undelivered: item.redirected };
   }
 
   /** The next run of a series connects as `agent`: each card of that series whose agent has gone moves to it, as a

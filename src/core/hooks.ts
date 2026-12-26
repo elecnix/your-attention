@@ -75,16 +75,19 @@ export async function deliverWebhook(hook: Webhook, payload: unknown, fetcher: t
 }
 
 /** POST a JSON body with its HMAC signature. The caller's headers go first, so they never replace the inbox's own.
- * Returns whether the service answered 2xx, and why not. A failure never throws. */
-export async function postSigned(url: string, secret: string, headers: Record<string, string>, payload: unknown, timeoutMs: number, fetcher: typeof fetch = fetch): Promise<{ ok: boolean; reason?: string }> {
+ * Returns whether the service answered 2xx, and why not. A redirect is a failure, because the owner approved this address
+ * alone, and `redirected` says so. A failure never throws. */
+export async function postSigned(url: string, secret: string, headers: Record<string, string>, payload: unknown, timeoutMs: number, fetcher: typeof fetch = fetch): Promise<{ ok: boolean; reason?: string; redirected?: true }> {
   const body = JSON.stringify(payload);
   try {
     const res = await fetcher(url, {
       method: 'POST',
+      redirect: 'manual',
       headers: { ...headers, 'content-type': 'application/json', 'x-your-attention-signature': await sign(secret, body) },
       body,
       signal: AbortSignal.timeout(timeoutMs),
     });
+    if (res.status >= 300 && res.status < 400) return { ok: false, redirected: true, reason: `the webhook answered ${res.status}, a redirect, which the inbox does not follow` };
     return res.ok ? { ok: true } : { ok: false, reason: `the webhook answered ${res.status}` };
   } catch (e) {
     return { ok: false, reason: `the webhook did not answer: ${(e as Error).name === 'TimeoutError' ? `no answer in ${timeoutMs / 1000} seconds` : (e as Error).message}`.slice(0, 300) };
