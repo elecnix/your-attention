@@ -120,6 +120,54 @@ describe('the OpenCode plugin', () => {
     await h.owner('POST', '/v1/cards/oc-fwd/close', { kind: 'retracted', outcome: 'test over' });
   });
 
+  /** A card of `session` that triage sent back while nothing followed the session, as a restart of OpenCode leaves it. */
+  const returnedWhileAway = async (id: string, session: string) => {
+    const extension = await triage(h);
+    try {
+      await new Client({ url: h.server.url, token: h.agentToken }).post({ id, agent: `opencode:${session}`, title: 'Ship the export?' });
+      await extension.verdictOn(id, 'return', 'Say which export.');
+    } finally {
+      extension.close();
+    }
+  };
+  const seen = (session: string) => hooks.event!({ event: { type: 'session.status', properties: { sessionID: session, status: { type: 'idle' } } } as never });
+  const online = async (session: string) => {
+    const { presence } = (await (await h.owner('GET', '/v1/state')).json()) as { presence: Record<string, { online?: boolean }> };
+    return presence[`opencode:${session}`]?.online === true;
+  };
+
+  it('follows a session whose only card triage returned, so the return notice reaches it', async () => {
+    await returnedWhileAway('oc-ret-restart', 'ses_ret');
+    await seen('ses_ret');
+    const msg = await until(() => prompts.find((p) => p.id === 'ses_ret' && p.text.includes('sent back card oc-ret-restart')));
+    assert.equal(await online('ses_ret'), true);
+    await hooks['chat.message']!({ sessionID: 'ses_ret' }, { message: {} as never, parts: [{ type: 'text', text: msg.text }] as never });
+    await until(async () => (await h.card('oc-ret-restart'))?.returnNotices?.at(-1)?.readAt);
+  });
+
+  it('follows the session a return was sent to, not the one that holds the card since a hand-over', async () => {
+    await returnedWhileAway('oc-ret-moved', 'ses_from');
+    assert.equal((await h.owner('POST', '/v1/cards/oc-ret-moved/hand-over', { to: 'opencode:ses_to' })).status, 200);
+    // The session has heard of the hand-over, so the unread return is the one thing that waits for it.
+    const move = (await h.card('oc-ret-moved'))!.reassignedFrom!.at(-1)!;
+    await new Client({ url: h.server.url, token: h.agentToken }).ackDeparture({ type: 'handed-over', card: { id: 'oc-ret-moved' }, at: move.at } as never);
+    assert.ok((await h.card('oc-ret-moved'))!.reassignedFrom!.at(-1)!.leftReadAt);
+    await h.owner('POST', '/v1/cards/oc-ret-moved/close', { kind: 'retracted', outcome: 'test over' });
+    await seen('ses_to');
+    await seen('ses_from');
+    await until(() => prompts.find((p) => p.id === 'ses_from' && p.text.includes('sent back card oc-ret-moved')));
+    assert.equal(await online('ses_to'), false);
+  });
+
+  it('does not follow a session whose only return notice is already read', async () => {
+    await returnedWhileAway('oc-ret-read', 'ses_read');
+    const at = (await h.card('oc-ret-read'))!.returnNotices!.at(-1)!.at;
+    await new Client({ url: h.server.url, token: h.agentToken }).ackReturn({ card: { id: 'oc-ret-read' }, at });
+    await seen('ses_read');
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(await online('ses_read'), false);
+  });
+
   it('follows a session it sees in an event when that session has an open card', async () => {
     await new Client({ url: h.server.url, token: h.agentToken }).post({ id: 'oc-2', agent: 'opencode:ses_2', title: 'From before a restart' });
     await hooks.event!({ event: { type: 'session.status', properties: { sessionID: 'ses_2', status: { type: 'idle' } } } as never });
