@@ -34,9 +34,9 @@ A write may include an `x-message-id` header of 8 to 64 characters from `[A-Za-z
 
 ## Links
 
-- `your-attention bridge --upstream <url>` runs a proxy on another machine. It forwards each caller's own token and grants nothing by itself. With `--mdns`, the bridge advertises the upstream inbox id.
+- `your-attention bridge --upstream <url>` runs a proxy on another machine. It forwards each caller's own token and grants nothing by itself. With `--mdns`, the bridge advertises the upstream inbox id. It answers 400 to a request whose target is not a path.
 - `your-attention offer ssh <host>` opens a reverse SSH tunnel, so agents on that host connect to `http://127.0.0.1:4815`.
-- `your-attention relay` runs a relay on a public machine. `your-attention serve --relay <url>` dials out to it over a WebSocket, so the inbox is at `<relay>/i/<inbox id>/` with no open port. The relay key in `YOUR_ATTENTION_RELAY_KEY` only registers inboxes. Every request through the relay still needs the inbox's own token.
+- `your-attention relay` runs a relay on a public machine. `your-attention serve --relay <url>` dials out to it over a WebSocket, so the inbox is at `<relay>/i/<inbox id>/` with no open port. The relay key in `YOUR_ATTENTION_RELAY_KEY` only registers inboxes. Every request through the relay still needs the inbox's own token. When either end of that WebSocket gets a frame that isn't one of the relay's, it closes the socket with 1008, and the inbox dials again. When that socket closes, the relay answers 502 to each request it sent there that has no response yet. It answers 413 to a body over 64 MiB.
 
 ## Hooks and extensions
 
