@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { LINK_TARGET, renderMarkdown } from '../../web/markdown.js';
 
-type Node = { type: string; children: unknown[] };
-const h = (type: string, _props: unknown, ...children: unknown[]): Node => ({ type, children: children.flat() });
+type Node = { type: string; props?: { className?: string }; children: unknown[] };
+const h = (type: string, props: unknown, ...children: unknown[]): Node => ({ type, props: props as Node['props'], children: children.flat() });
 /** The text inside each element of one type, in order. */
 const texts = (src: string, type: string): string[] => {
   const found: string[] = [];
@@ -19,6 +19,16 @@ const texts = (src: string, type: string): string[] => {
 };
 
 describe('emphasis with underscores, as CommonMark reads it', () => {
+  it('puts a table in a box that scrolls when the table is wider than the column', () => {
+    const src = '| Step | Tool |\n|---|---|\n| Find | lexicon |';
+    assert.deepEqual(texts(src, 'th'), ['Step', 'Tool']);
+    // The box is the table's parent, so a wide table scrolls inside the card instead of being clipped by it.
+    const drawn = renderMarkdown(h, src) as Node[];
+    const box = drawn.find((n) => n.type === 'div');
+    assert.equal(box?.props?.className, 'table-scroll');
+    assert.equal((box.children[0] as Node).type, 'table');
+  });
+
   it('starts a table right after a line of text, with no blank line between them', () => {
     const src = '**What it does today**\n| Step | Tool |\n|---|---|\n| Find | lexicon |';
     assert.deepEqual(texts(src, 'p'), ['What it does today']);

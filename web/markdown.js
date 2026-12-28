@@ -245,9 +245,9 @@ export function renderMarkdown(h, src, opts = {}) {
       const head = cells(line);
       const rows = [];
       for (i += 2; i < lines.length && /^\|.*\|\s*$/.test(lines[i]); i++) rows.push(cells(lines[i]));
-      blocks.push(h('table', { key: key() },
+      blocks.push(h('div', { className: 'table-scroll', key: key() }, h('table', null,
         h('thead', null, h('tr', null, head.map((c, j) => h('th', { key: j }, ins(c, `${key()}h${j}`))))),
-        h('tbody', null, rows.map((r, j) => h('tr', { key: j }, r.map((c, k) => h('td', { key: k }, ins(c, `${key()}r${j}.${k}`))))))));
+        h('tbody', null, rows.map((r, j) => h('tr', { key: j }, r.map((c, k) => h('td', { key: k }, ins(c, `${key()}r${j}.${k}`)))))))));
     } else if (!line.trim()) {
       i++;
     } else {

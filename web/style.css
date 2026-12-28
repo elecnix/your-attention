@@ -498,6 +498,8 @@
   .card-text { white-space: pre-wrap; margin: 0 0 12px; }
   .card-text > :first-child { margin-top: 0; }
   .card-text p, .card-text ul, .card-text ol { margin: 0 0 8px; }
+  /* A table wider than the column scrolls inside it, the way a code block does, rather than being clipped by the card. */
+  .table-scroll { max-width: 100%; overflow-x: auto; }
   /* A list nested in an item hangs under the item's text, as tight as its parent, and the browser picks a bullet per level. */
   .markdown li > :is(ul, ol) { margin: 2px 0 0; padding-left: 24px; }
   .recommendation { border-left: 3px solid var(--accent); padding: 2px 0 2px 12px; margin: 0 0 12px; }

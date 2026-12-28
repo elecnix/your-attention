@@ -328,6 +328,18 @@ function ProseTextContent(args) {
   // A size the statement asks for stays the size it asked for, by the same token OpenUI's own TextContent sets.
   return token ? h('div', { style: { font: `var(${token})` } }, drawn) : drawn;
 }
+// A body's MarkDownRenderer draws through the renderer the card's text uses. OpenUI's own copy hands react-markdown no
+// remark plugin, so GitHub's table syntax never reaches a table parser and a table arrives as one line of pipes.
+// The variant names the container that copy draws, and it stays.
+const PlainMarkDownRenderer = openuiChatLibrary.components.MarkDownRenderer.component;
+const MARKDOWN_VARIANT = { card: 'openui-markdown-renderer-card', sunk: 'openui-markdown-renderer-card-sunk' };
+function ProseMarkDownRenderer(args) {
+  const prose = React.useContext(CardProse);
+  const drawn = prose ? prose(String(args.props?.textMarkdown ?? '')) : null;
+  if (!drawn) return h(PlainMarkDownRenderer, args);
+  const variant = MARKDOWN_VARIANT[String(args.props?.variant ?? '')];
+  return h('div', { className: ['openui-markdown-renderer', variant].filter(Boolean).join(' ') }, drawn);
+}
 // An icon button's name is its accessible label in OpenUI, and the page shows it as its own tooltip too. Every card's row
 // of buttons ends with Dismiss, whose name says what it does to the agent.
 const PlainIconButton = openuiChatLibrary.components.IconButton.component;
@@ -440,6 +452,7 @@ const library = extendLibrary(openuiChatLibrary, {
   OptionCards: RecommendingOptionCards,
   Table: MarkdownTable,
   TextContent: ProseTextContent,
+  MarkDownRenderer: ProseMarkDownRenderer,
   IconButton: TitledIconButton,
   Button: ButtonWithSkipKey,
 });
