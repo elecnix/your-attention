@@ -1679,9 +1679,12 @@ export function LinkedText({ text, byId, open, diagrams = true, files, lookup = 
   // the reader never chose, and an address from elsewhere stays text under the same rule a link follows.
   const cardFiles = React.useContext(CardFiles);
   const image = (src, alt, key) => {
-    // A name that an attachment of this card carries draws that attachment, as the Image widget draws it.
+    // A name that an attachment of this card carries draws that attachment through the widget's own element, which
+    // marks it drawn so the gallery below does not show the same picture twice.
     const file = cardFiles?.files?.find((f) => f.name === src && isImage(f.type));
-    if (file) return h('img', { key, src: fileUrl(file), alt });
+    if (file) return h(AttachedImage, { key, card: cardFiles.id, file, alt });
+    // A bare name is no address at all, as BodyImage treats it: the text stands and the page fetches nothing.
+    if (!/^(https?:|data:|blob:|\/\/|\/)/i.test(src)) return undefined;
     let url;
     try { url = new URL(src, location.href); } catch { return undefined; }
     if (url.origin !== location.origin) return undefined;

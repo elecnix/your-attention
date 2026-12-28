@@ -56,3 +56,16 @@ test('a picture in prose names an attachment of the card, as the Image widget do
   // The picture comes from the card's attachment, not from a relative address the page would have to fetch.
   await expect(drawn.first()).toHaveAttribute('src', /\/v1\/attachments\//);
 });
+
+test('a bare name with no attachment stays text, and the page fetches nothing', async ({ page }) => {
+  const asked: string[] = [];
+  page.on('request', (r) => { if (/missing-picture\.png/.test(r.url())) asked.push(r.url()); });
+  await inbox.agent.post({
+    id: 'bare-name', agent: 's-table', title: 'A bare picture name',
+    body: 'root = Card([t])\nt = MarkDownRenderer("![A chart](missing-picture.png)")\n',
+  });
+  await inbox.openCard(page, 'A bare picture name');
+  await expect(page.locator('.focus-card .card-body img')).toHaveCount(0);
+  await expect(page.locator('.focus-card .card-body code')).toContainText('missing-picture.png');
+  expect(asked, 'no request for a name that is no address').toEqual([]);
+});
