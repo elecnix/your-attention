@@ -1677,7 +1677,11 @@ export function LinkedText({ text, byId, open, diagrams = true, files, lookup = 
   };
   // A picture in prose draws only when its address is this inbox's own: a body must not make the page fetch something
   // the reader never chose, and an address from elsewhere stays text under the same rule a link follows.
+  const cardFiles = React.useContext(CardFiles);
   const image = (src, alt, key) => {
+    // A name that an attachment of this card carries draws that attachment, as the Image widget draws it.
+    const file = cardFiles?.files?.find((f) => f.name === src && isImage(f.type));
+    if (file) return h('img', { key, src: fileUrl(file), alt });
     let url;
     try { url = new URL(src, location.href); } catch { return undefined; }
     if (url.origin !== location.origin) return undefined;
