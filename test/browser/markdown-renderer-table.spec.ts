@@ -24,17 +24,7 @@ async function shape(page: Page) {
     if (!table) return { table: false, text: (el.textContent ?? '').replace(/\s+/g, ' ').slice(0, 240) };
     const head = Array.from(table.querySelectorAll('thead th')).map((c) => (c.textContent ?? '').trim());
     const rows = Array.from(table.querySelectorAll('tbody tr')).map((r) => r.querySelectorAll('td').length);
-    const rect = table.getBoundingClientRect();
-    const scroll = table.parentElement as HTMLElement;
-    const host = (table.closest('.card-body') as HTMLElement).getBoundingClientRect();
-    const cs = getComputedStyle(scroll);
-    return {
-      table: true, head, rows,
-      width: Math.round(rect.width),
-      scrollWidth: Math.round(scroll.getBoundingClientRect().width),
-      hostWidth: Math.round(host.width),
-      scrolls: cs.overflowX,
-    };
+    return { table: true, head, rows };
   });
 }
 
@@ -47,8 +37,7 @@ for (const [name, viewport] of [['laptop', { width: 1280, height: 900 }], ['phon
     const got = await shape(page);
     expect(got.head).toEqual(['Claim', 'Bedrock', 'LLM API', 'OpenRouter']);
     expect(got.rows).toEqual([4, 4, 4]);
-    // The table sits in a box as wide as the column, which scrolls when the table needs more, so the card keeps its width.
-    expect(got.scrolls).toBe('auto');
-    expect(got.scrollWidth!).toBeLessThanOrEqual(got.hostWidth! + 1);
+    // The table is the card's own, not a box around it: a wrapper here breaks the anchors the remark feature finds.
+    expect(await page.locator('.focus-card .card-text > table').count()).toBe(1);
   });
 }

@@ -1675,9 +1675,7 @@ export function LinkedText({ text, byId, open, diagrams = true, files, lookup = 
     const title = other ? leftOutHover(other, o) : hover(o && o.title, preview) || undefined;
     return h('a', { key, href, className: other && other.archivedAt ? 'cleared-link' : 'card-link', title, onClick: (e) => { e.preventDefault(); open(id); } }, label, outcomeMarker(o));
   };
-  const blocks = renderMarkdown(h, text, { cardLink, breaks: true, diagram, diff, fileLink, link, headingShift: headings });
-  // A table wider than the column scrolls inside its own box, as a code block does, so the card keeps its width.
-  return h('div', { className: 'card-text markdown' }, blocks.map((b) => (b && b.type === 'table' ? h('div', { className: 'table-scroll', key: b.key }, b) : b)));
+  return h('div', { className: 'card-text markdown' }, renderMarkdown(h, text, { cardLink, breaks: true, diagram, diff, fileLink, link, headingShift: headings }));
 }
 
 export const isImage = (t) => /^image\/(png|jpeg|gif|webp)$/.test(t);
