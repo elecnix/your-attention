@@ -253,7 +253,12 @@ export function renderMarkdown(h, src, opts = {}) {
     } else {
       const para = [];
       for (; i < lines.length && lines[i].trim() && !blockStart(lines, i); i++) para.push(lines[i]);
-      blocks.push(h('p', { key: key() }, ins(para.join(opts.breaks ? '\n' : ' '), key())));
+      // A paragraph that holds nothing but a picture draws the picture: a body wrote `![alt](address)` on its own line,
+      // and a renderer of ours that left that as text took the picture away from the card.
+      const picture = /^!\[([^\]]*)\]\(([^)\s]+)\)$/.exec(para.join(' ').trim());
+      if (picture && para.length === 1) {
+        blocks.push(opts.image ? opts.image(picture[2], picture[1], key()) : h('img', { key: key(), src: picture[2], alt: picture[1] }));
+      } else blocks.push(h('p', { key: key() }, ins(para.join(opts.breaks ? '\n' : ' '), key())));
     }
   }
   return blocks;
