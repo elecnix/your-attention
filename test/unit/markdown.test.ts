@@ -19,14 +19,11 @@ const texts = (src: string, type: string): string[] => {
 };
 
 describe('emphasis with underscores, as CommonMark reads it', () => {
-  it('puts a table in a box that scrolls when the table is wider than the column', () => {
+  it('draws a table as a table, with no box around it, so the terminal and the page read one shape', () => {
     const src = '| Step | Tool |\n|---|---|\n| Find | lexicon |';
-    assert.deepEqual(texts(src, 'th'), ['Step', 'Tool']);
-    // The box is the table's parent, so a wide table scrolls inside the card instead of being clipped by it.
     const drawn = renderMarkdown(h, src) as Node[];
-    const box = drawn.find((n) => n.type === 'div');
-    assert.equal(box?.props?.className, 'table-scroll');
-    assert.equal((box.children[0] as Node).type, 'table');
+    assert.deepEqual(drawn.map((n) => n.type), ['table']);
+    assert.deepEqual(texts(src, 'th'), ['Step', 'Tool']);
   });
 
   it('starts a table right after a line of text, with no blank line between them', () => {
