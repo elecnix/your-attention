@@ -319,14 +319,38 @@ function MarkdownTable(args) {
 export const CardProse = React.createContext(null);
 const PlainTextContent = openuiChatLibrary.components.TextContent.component;
 // The text tokens of OpenUI's TextContent, by the size it takes. A size it does not know draws at the default one.
-const TEXT_SIZE = { small: '--openui-text-body-sm', large: '--openui-text-body-lg', 'small-heavy': '--openui-text-body-sm-heavy', 'large-heavy': '--openui-text-body-lg-heavy' };
+// A Map, not an object literal: a card body picks these keys, and an object would answer `constructor` or `toString`
+// with a function that then lands in the CSS or the class list. The inbox's own body check refuses a size or a variant
+// outside these names, and a stored body that fails the check draws its source; the Map keeps a body an older inbox
+// stored from reaching a function here.
+const TEXT_SIZE = new Map([
+  ['small', '--openui-text-body-sm'],
+  ['large', '--openui-text-body-lg'],
+  ['small-heavy', '--openui-text-body-sm-heavy'],
+  ['large-heavy', '--openui-text-body-lg-heavy'],
+]);
 function ProseTextContent(args) {
   const prose = React.useContext(CardProse);
   if (!prose) return h(PlainTextContent, args);
   const drawn = prose(String(args.props?.text ?? ''));
-  const token = TEXT_SIZE[args.props?.size];
+  const token = TEXT_SIZE.get(String(args.props?.size ?? ''));
   // A size the statement asks for stays the size it asked for, by the same token OpenUI's own TextContent sets.
   return token ? h('div', { style: { font: `var(${token})` } }, drawn) : drawn;
+}
+// A body's MarkDownRenderer draws through the renderer the card's text uses. OpenUI's own copy hands react-markdown no
+// remark plugin, so GitHub's table syntax never reaches a table parser and a table arrives as one line of pipes.
+// The variant names the container that copy draws, and it stays.
+const PlainMarkDownRenderer = openuiChatLibrary.components.MarkDownRenderer.component;
+const MARKDOWN_VARIANT = new Map([
+  ['card', 'openui-markdown-renderer-card'],
+  ['sunk', 'openui-markdown-renderer-card-sunk'],
+]);
+function ProseMarkDownRenderer(args) {
+  const prose = React.useContext(CardProse);
+  const drawn = prose ? prose(String(args.props?.textMarkdown ?? '')) : null;
+  if (!drawn) return h(PlainMarkDownRenderer, args);
+  const variant = MARKDOWN_VARIANT.get(String(args.props?.variant ?? ''));
+  return h('div', { className: ['openui-markdown-renderer', variant].filter(Boolean).join(' ') }, drawn);
 }
 // An icon button's name is its accessible label in OpenUI, and the page shows it as its own tooltip too. Every card's row
 // of buttons ends with Dismiss, whose name says what it does to the agent.
@@ -440,6 +464,7 @@ const library = extendLibrary(openuiChatLibrary, {
   OptionCards: RecommendingOptionCards,
   Table: MarkdownTable,
   TextContent: ProseTextContent,
+  MarkDownRenderer: ProseMarkDownRenderer,
   IconButton: TitledIconButton,
   Button: ButtonWithSkipKey,
 });
@@ -1650,7 +1675,22 @@ export function LinkedText({ text, byId, open, diagrams = true, files, lookup = 
     const title = other ? leftOutHover(other, o) : hover(o && o.title, preview) || undefined;
     return h('a', { key, href, className: other && other.archivedAt ? 'cleared-link' : 'card-link', title, onClick: (e) => { e.preventDefault(); open(id); } }, label, outcomeMarker(o));
   };
-  return h('div', { className: 'card-text markdown' }, renderMarkdown(h, text, { cardLink, breaks: true, diagram, diff, fileLink, link, headingShift: headings }));
+  // A picture in prose draws only when its address is this inbox's own: a body must not make the page fetch something
+  // the reader never chose, and an address from elsewhere stays text under the same rule a link follows.
+  const cardFiles = React.useContext(CardFiles);
+  const image = (src, alt, key) => {
+    // A name that an attachment of this card carries draws that attachment through the widget's own element, which
+    // marks it drawn so the gallery below does not show the same picture twice.
+    const file = cardFiles?.files?.find((f) => f.name === src && isImage(f.type));
+    if (file) return h(AttachedImage, { key, card: cardFiles.id, file, alt });
+    // A bare name is no address at all, as BodyImage treats it: the text stands and the page fetches nothing.
+    if (!/^(https?:|data:|blob:|\/\/|\/)/i.test(src)) return undefined;
+    let url;
+    try { url = new URL(src, location.href); } catch { return undefined; }
+    if (url.origin !== location.origin) return undefined;
+    return h('img', { key, src: url.href, alt });
+  };
+  return h('div', { className: 'card-text markdown' }, renderMarkdown(h, text, { cardLink, breaks: true, diagram, diff, fileLink, link, image, headingShift: headings }));
 }
 
 export const isImage = (t) => /^image\/(png|jpeg|gif|webp)$/.test(t);

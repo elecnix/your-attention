@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { LINK_TARGET, renderMarkdown } from '../../web/markdown.js';
 
-type Node = { type: string; children: unknown[] };
-const h = (type: string, _props: unknown, ...children: unknown[]): Node => ({ type, children: children.flat() });
+type Node = { type: string; props?: { className?: string }; children: unknown[] };
+const h = (type: string, props: unknown, ...children: unknown[]): Node => ({ type, props: props as Node['props'], children: children.flat() });
 /** The text inside each element of one type, in order. */
 const texts = (src: string, type: string): string[] => {
   const found: string[] = [];
@@ -19,6 +19,23 @@ const texts = (src: string, type: string): string[] => {
 };
 
 describe('emphasis with underscores, as CommonMark reads it', () => {
+  it('draws a picture only when the page answers for its address, and leaves it as text otherwise', () => {
+    const src = '![a chart](https://example.test/chart.png)';
+    const asked: string[] = [];
+    // The page answers with an element for an address it will fetch, and with nothing for one it will not.
+    const drawn = renderMarkdown(h, src, { image: (address: string) => { asked.push(address); return undefined; } });
+    assert.deepEqual(asked, ['https://example.test/chart.png'], 'the page is asked about the address');
+    assert.deepEqual(drawn.map((n) => n.type), ['code'], 'a refused picture stays text, so nothing loads');
+    assert.deepEqual(texts(src, 'code'), ['a chart: https://example.test/chart.png']);
+  });
+
+  it('draws a table as a table, with no box around it, so the terminal and the page read one shape', () => {
+    const src = '| Step | Tool |\n|---|---|\n| Find | lexicon |';
+    const drawn = renderMarkdown(h, src) as Node[];
+    assert.deepEqual(drawn.map((n) => n.type), ['table']);
+    assert.deepEqual(texts(src, 'th'), ['Step', 'Tool']);
+  });
+
   it('starts a table right after a line of text, with no blank line between them', () => {
     const src = '**What it does today**\n| Step | Tool |\n|---|---|\n| Find | lexicon |';
     assert.deepEqual(texts(src, 'p'), ['What it does today']);

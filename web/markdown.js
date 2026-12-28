@@ -253,7 +253,15 @@ export function renderMarkdown(h, src, opts = {}) {
     } else {
       const para = [];
       for (; i < lines.length && lines[i].trim() && !blockStart(lines, i); i++) para.push(lines[i]);
-      blocks.push(h('p', { key: key() }, ins(para.join(opts.breaks ? '\n' : ' '), key())));
+      // A paragraph that holds nothing but a picture draws the picture: a body wrote `![alt](address)` on its own line,
+      // and a renderer of ours that left that as text took the picture away from the card.
+      const picture = /^!\[([^\]]*)\]\(([^)\s]+)\)$/.exec(para.join(' ').trim());
+      if (picture && para.length === 1) {
+        // The page decides which addresses it will fetch, as it decides which a link may name: a body must not make
+        // the browser load something the reader never chose. Without an answer from the page, the picture stays text.
+        const drawn = opts.image?.(picture[2], picture[1], key());
+        blocks.push(drawn ?? h('code', { key: key() }, `${picture[1]}: ${picture[2]}`));
+      } else blocks.push(h('p', { key: key() }, ins(para.join(opts.breaks ? '\n' : ' '), key())));
     }
   }
   return blocks;

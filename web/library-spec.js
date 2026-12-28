@@ -4,7 +4,7 @@
 
 /** `base` extended with the page's components. `draw` holds how the page draws each one; without it, they draw nothing. */
 export function extendLibrary(base, draw = {}) {
-  const { FormControl, AccordionItem, CodeBlock, Input, OptionCards, IconButton, Table, TextContent, Button, Image, Slider } = base.components;
+  const { FormControl, AccordionItem, CodeBlock, Input, OptionCards, IconButton, Table, TextContent, MarkDownRenderer, Button, Image, Slider } = base.components;
   const nothing = () => null;
   // Image(alt, src, width?) keeps OpenUI's order. A `src` that names an attachment of the card draws that attachment where
   // the Image sits, uncropped, and the width is a number of CSS pixels the column still caps.
@@ -56,6 +56,9 @@ export function extendLibrary(base, draw = {}) {
       { ...Table, component: draw.Table ?? Table.component },
       // The page draws a body's prose as it draws the card's text; the inbox needs only the same props.
       { ...TextContent, component: draw.TextContent ?? TextContent.component },
+      // A body's Markdown draws through the same renderer, so a table arrives as a table: OpenUI's own copy passes
+      // react-markdown no table syntax, and a table came out as one line of pipes on a card of Nicolas's.
+      { ...MarkDownRenderer, component: draw.MarkDownRenderer ?? MarkDownRenderer.component },
       // The page draws an attachment of the card, and an address as OpenUI does; the inbox needs only the same props.
       { ...Image, props: imageProps, ref: imageProps, description: 'A picture with alt text. src names an attachment of the card, which draws uncropped in place, or an https address. An optional width in pixels, which the card\'s column still caps.', component: draw.Image ?? Image.component },
     ],
