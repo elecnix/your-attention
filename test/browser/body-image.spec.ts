@@ -240,6 +240,8 @@ test('at 390 pixels in the dark theme every picture fits the card, and nothing s
   await shot(page, 'phone-gallery');
 });
 
+// The test above draws its attachment through the Image widget. This one writes the name in prose, which reaches the
+// drawn store by a different path, so the case is worth its own card even though the shape repeats.
 test('a picture prose names draws that attachment once, and the gallery leaves it out', async ({ page }) => {
   const src = await picture(page, 320, 200);
   await inbox.agent.post({
