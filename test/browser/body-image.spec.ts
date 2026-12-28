@@ -239,3 +239,17 @@ test('at 390 pixels in the dark theme every picture fits the card, and nothing s
   await inbox.openCard(page, 'Pictures before the change');
   await shot(page, 'phone-gallery');
 });
+
+test('a picture prose names draws that attachment once, and the gallery leaves it out', async ({ page }) => {
+  const src = await picture(page, 320, 200);
+  await inbox.agent.post({
+    id: 'prose-picture', agent: 's-draw', title: 'A picture named in prose', priority: 'now',
+    body: 'root = Card([t])\nt = MarkDownRenderer("![A chart](chart.png)")\n',
+    attachments: [{ src, name: 'chart.png', alt: 'A chart' }],
+  });
+  await inbox.openCard(page, 'A picture named in prose');
+  const drawn = page.locator('.focus-card .card-body img');
+  // One picture: the prose draws the attachment, and the gallery below it does not draw the same file again.
+  await expect(drawn).toHaveCount(1);
+  await expect(drawn.first()).toHaveAttribute('src', /\/v1\/attachments\//);
+});

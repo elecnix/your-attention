@@ -42,21 +42,6 @@ for (const [name, viewport] of [['laptop', { width: 1280, height: 900 }], ['phon
   });
 }
 
-test('a picture in prose names an attachment of the card, as the Image widget does', async ({ page }) => {
-  // A tiny PNG, so the page has something to load: the address is not the point, the name is.
-  const src = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
-  await inbox.agent.post({
-    id: 'named-picture', agent: 's-table', title: 'A named picture',
-    body: 'root = Card([t])\nt = MarkDownRenderer("![A chart](chart.png)")\n',
-    attachments: [{ src, name: 'chart.png', alt: 'A chart' }],
-  });
-  await inbox.openCard(page, 'A named picture');
-  const drawn = page.locator('.focus-card .card-body img');
-  await expect(drawn).toHaveCount(1);
-  // The picture comes from the card's attachment, not from a relative address the page would have to fetch.
-  await expect(drawn.first()).toHaveAttribute('src', /\/v1\/attachments\//);
-});
-
 test('a bare name with no attachment stays text, and the page fetches nothing', async ({ page }) => {
   const asked: string[] = [];
   page.on('request', (r) => { if (/missing-picture\.png/.test(r.url())) asked.push(r.url()); });
