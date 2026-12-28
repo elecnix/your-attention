@@ -19,6 +19,16 @@ const texts = (src: string, type: string): string[] => {
 };
 
 describe('emphasis with underscores, as CommonMark reads it', () => {
+  it('draws a picture only when the page answers for its address, and leaves it as text otherwise', () => {
+    const src = '![a chart](https://example.test/chart.png)';
+    const asked: string[] = [];
+    // The page answers with an element for an address it will fetch, and with nothing for one it will not.
+    const drawn = renderMarkdown(h, src, { image: (address: string) => { asked.push(address); return undefined; } });
+    assert.deepEqual(asked, ['https://example.test/chart.png'], 'the page is asked about the address');
+    assert.deepEqual(drawn.map((n) => n.type), ['code'], 'a refused picture stays text, so nothing loads');
+    assert.deepEqual(texts(src, 'code'), ['a chart: https://example.test/chart.png']);
+  });
+
   it('draws a table as a table, with no box around it, so the terminal and the page read one shape', () => {
     const src = '| Step | Tool |\n|---|---|\n| Find | lexicon |';
     const drawn = renderMarkdown(h, src) as Node[];

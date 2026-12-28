@@ -257,7 +257,10 @@ export function renderMarkdown(h, src, opts = {}) {
       // and a renderer of ours that left that as text took the picture away from the card.
       const picture = /^!\[([^\]]*)\]\(([^)\s]+)\)$/.exec(para.join(' ').trim());
       if (picture && para.length === 1) {
-        blocks.push(opts.image ? opts.image(picture[2], picture[1], key()) : h('img', { key: key(), src: picture[2], alt: picture[1] }));
+        // The page decides which addresses it will fetch, as it decides which a link may name: a body must not make
+        // the browser load something the reader never chose. Without an answer from the page, the picture stays text.
+        const drawn = opts.image?.(picture[2], picture[1], key());
+        blocks.push(drawn ?? h('code', { key: key() }, `${picture[1]}: ${picture[2]}`));
       } else blocks.push(h('p', { key: key() }, ins(para.join(opts.breaks ? '\n' : ' '), key())));
     }
   }

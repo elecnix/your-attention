@@ -1675,7 +1675,15 @@ export function LinkedText({ text, byId, open, diagrams = true, files, lookup = 
     const title = other ? leftOutHover(other, o) : hover(o && o.title, preview) || undefined;
     return h('a', { key, href, className: other && other.archivedAt ? 'cleared-link' : 'card-link', title, onClick: (e) => { e.preventDefault(); open(id); } }, label, outcomeMarker(o));
   };
-  return h('div', { className: 'card-text markdown' }, renderMarkdown(h, text, { cardLink, breaks: true, diagram, diff, fileLink, link, headingShift: headings }));
+  // A picture in prose draws only when its address is this inbox's own: a body must not make the page fetch something
+  // the reader never chose, and an address from elsewhere stays text under the same rule a link follows.
+  const image = (src, alt, key) => {
+    let url;
+    try { url = new URL(src, location.href); } catch { return undefined; }
+    if (url.origin !== location.origin) return undefined;
+    return h('img', { key, src: url.href, alt });
+  };
+  return h('div', { className: 'card-text markdown' }, renderMarkdown(h, text, { cardLink, breaks: true, diagram, diff, fileLink, link, image, headingShift: headings }));
 }
 
 export const isImage = (t) => /^image\/(png|jpeg|gif|webp)$/.test(t);
