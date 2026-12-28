@@ -13,6 +13,9 @@ export interface MarkdownOptions<T> {
   diff?: (patch: string, key: string) => T;
   /** What a link to an http, https or mailto address becomes, or undefined or null for the default link. */
   link?: (href: string, label: unknown, key: string) => T | null | undefined;
+  /** What a paragraph holding only a picture becomes, from its address and its alt text. Without an element, the
+   * picture draws as `alt: address` in code, so a renderer that does not answer for an address fetches nothing. */
+  image?: (src: string, alt: string, key: string) => T | null | undefined;
   /** Hears each Markdown link whose target is none of those, and which therefore shows only its label. */
   unlinked?: (label: string, target: string) => void;
 }
