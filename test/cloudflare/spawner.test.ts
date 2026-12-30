@@ -132,6 +132,10 @@ describe('a spawner on the Durable Object', () => {
     const server = rt.sockets.at(-1)!;
     await obj.webSocketMessage(server as never, JSON.stringify({ type: 'spawner-hello', protocol: 1, self: 'far-box', hosts: ['far-box'], harnesses: ['claude'], capabilities: ['resume', 'type'], passkey: r.pins.passkey.credential, instance: 'p1' }));
     assert.equal((await call(obj, 'POST', '/v1/cards', owner, posted)).status, 201);
+    const other = await call(obj, 'POST', '/v1/cards', owner, { ...posted, id: 'c2', origin: { harness: 'claude', session: '8d93', host: 'vandenberg' } });
+    assert.equal(other.status, 400, 'the one carrier serves far-box and no other host');
+    assert.equal(((await other.json()) as { error: string }).error, `this inbox does not type into pane ${APPROVAL.pane} on vandenberg: no client on that machine types approvals. Put the sentence in inline code in the card's text, so the person can copy it and type it into that pane`);
+    assert.equal((await call(obj, 'GET', '/v1/cards/c2', owner)).status, 404, 'the refused card was never stored');
     obj = rt.make(); // hibernation before the answer: the socket stays open and the new object rebuilds its link
     const refused = await call(obj, 'POST', '/v1/cards/c1/answer', owner, { values: { approval_0: true }, version: 1 });
     assert.equal(refused.status, 400);

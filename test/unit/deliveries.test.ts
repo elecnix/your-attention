@@ -95,6 +95,17 @@ describe('a card with approvals, on an inbox with no machine of its own', () => 
     assert.equal(t.post().id, 'c1');
   });
 
+  it('with one carrier, for hawthorne, refuses a card for another host at the post with this exact sentence, and types the approval for hawthorne', async () => {
+    const t = await rig();
+    const c = await t.carrier();
+    const refusal = "this inbox does not type into pane w6P:p2 on vandenberg: no client on that machine types approvals. Put the sentence in inline code in the card's text, so the person can copy it and type it into that pane";
+    assert.throws(() => t.post('far', 'vandenberg'), (e: unknown) => e instanceof InboxError && e.status === 400 && e.message === refusal);
+    assert.equal(t.store.get('cards', 'far'), undefined, 'the refused card was never stored');
+    t.post();
+    await t.answer('c1', c.sid);
+    assert.equal(c.ws.of('type').length, 1, 'the carrier of hawthorne typed the approval');
+  });
+
   it('decides by the card\'s machine id when the pairing approved machine ids, and by host when it approved none', async () => {
     const M = 'a1'.repeat(16);
     const t = await rig();
