@@ -138,7 +138,7 @@ Some stores cannot put one request in front of the person. 1Password is one: its
 
 So a machine alone cannot release a value, and neither can the inbox. Secrets stay in the store that had them, and the inbox does not become a vault.
 
-A carrier is the only path by which an inbox types into a pane on a machine it does not run on. The inbox types on its own machine, or through a carrier the person paired for another machine, and it refuses at post time a card whose approval names a pane on any other host. A carrier types a sentence only when the person's own passkey signed it for that card and that pane, and the inbox forwards those bytes without reading them. [Enrolling a carrier](../SPEC.md#enrolling-a-carrier) says how a carrier and a passkey come to trust each other, and [Delivering to a carrier](../SPEC.md#delivering-to-a-carrier) says how the inbox sends an approval to one.
+A carrier is the only path by which an inbox types into a pane on a machine it does not run on. Beyond its own machine, the inbox types only through a carrier the person paired, and it refuses at post time a card whose approval names a pane on any other host. Before it types, a carrier checks that the person's own passkey signed the sentence for that card and that pane, and the inbox forwards those bytes without reading them. [Enrolling a carrier](../SPEC.md#enrolling-a-carrier) says how a carrier and a passkey come to trust each other, and [Delivering to a carrier](../SPEC.md#delivering-to-a-carrier) says how the inbox sends an approval to one.
 
 ### One inbox
 
