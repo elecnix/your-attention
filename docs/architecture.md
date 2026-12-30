@@ -138,6 +138,8 @@ Some stores cannot put one request in front of the person. 1Password is one: its
 
 So a machine alone cannot release a value, and neither can the inbox. Secrets stay in the store that had them, and the inbox does not become a vault.
 
+A carrier is the only path by which an inbox types into a pane on a machine it does not run on. Beyond its own machine, the inbox types only through a carrier the person paired, and it refuses at post time a card whose approval names a pane on a host outside the hosts its paired carriers serve. Before it types, a carrier checks that the person's own passkey signed the sentence for that card and that pane, and the inbox forwards those bytes without reading them. [Enrolling a carrier](../SPEC.md#enrolling-a-carrier) says how a carrier and a passkey come to trust each other, and [Delivering to a carrier](../SPEC.md#delivering-to-a-carrier) says how the inbox sends an approval to one.
+
 ### One inbox
 
 One person uses one inbox. In the target, a second inbox is hard to create by accident and easy to see. When a client finds two candidate inboxes, it lists both and uses the documented order. Where the page can know which machines pair their sessions with another inbox, it shows them. Which inbox a fleet uses is the operator's choice. Your own inbox has every capability, and a relay or a bridge gives it an address other machines and a phone can open. On the hosted inbox, a capability works when it doesn't need a machine or when a paired machine client provides it.
