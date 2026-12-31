@@ -51,7 +51,7 @@ const wanted = new Map();
 
 /**
  * Watch the focus for one card's frame. `lastGesture` gives the time of the page's own last gesture, whose activation
- * lasts `activationMs`. `drawn` says whether the frame has what it needs to be on the page. `placeRef` is the group around
+ * lasts `activationMs`. `otherFrame` changes when another frame of the page comes or goes. `drawn` says whether the frame has what it needs to be on the page. `placeRef` is the group around
  * the frame, which gets the focus when the page stops the card and the element that had it must not. `onReturn` runs when
  * a click meant for the card only gave the focus back to the page. `onMoved` runs with true when the page takes the focus
  * back from a card that stays, and with false when the focus may be in the card or moves on to another element. The result
@@ -60,7 +60,7 @@ const wanted = new Map();
  * whether a card that it stopped comes back by itself.
  * Each card needs its own instance, which its `key` gives.
  */
-export function useFrameFocus({ frameRef, card, drawn, lastGesture, activationMs, placeRef, onReturn, onMoved }) {
+export function useFrameFocus({ frameRef, card, drawn, lastGesture, activationMs, placeRef, onReturn, onMoved, otherFrame }) {
   const [stopped, setStopped] = React.useState(null);
   // Whether the focus went back to an Approve toggle, where the person's next key may turn an approval on.
   const [onApprove, setOnApprove] = React.useState(false);
@@ -243,11 +243,11 @@ export function useFrameFocus({ frameRef, card, drawn, lastGesture, activationMs
     return () => { for (const [type, fn] of Object.entries(on)) window.removeEventListener(type, fn, { capture: true }); timers.forEach(clearTimeout); };
   }, [card.id]);
   // A frame that comes back, or that a revision changes, starts inert when the person's last key or click may still count.
-  // Once they have rested, it doesn't, so their first tap in it counts.
+  // Once they have rested, it doesn't, so their first tap in it counts. The same goes when another frame of the page leaves.
   React.useLayoutEffect(() => {
     if (!mounted || !frameRef.current) return;
     if (guardFrame.current) guardFrame.current(); else frameRef.current.inert = kept.current;
-  }, [mounted, card.version]);
+  }, [mounted, card.version, otherFrame]);
   // The page takes the keyboard back for the field the person was in, or for the group beside Show the page again.
   React.useLayoutEffect(() => {
     if (!halted) return;

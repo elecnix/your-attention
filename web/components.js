@@ -1700,8 +1700,10 @@ export const fileUrl = (f) => (f.id ? `${BASE}v1/attachments/${encodeURIComponen
 export const sizeText = (n) => (n == null ? '' : n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`);
 
 // One attached file, rendered by its type: Markdown, CSV and JSON in place, PDF in a frame, anything else behind its name.
-export function FileView({ file }) {
+// `folded` starts a PDF closed, behind a button that opens and closes it.
+export function FileView({ file, folded = false }) {
   const [text, setText] = React.useState(null);
+  const [open, setOpen] = React.useState(false);
   const textual = /^(text\/(markdown|plain|csv)|application\/json)$/.test(file.type);
   React.useEffect(() => {
     if (!textual) return;
@@ -1712,7 +1714,9 @@ export function FileView({ file }) {
   let body = null;
   // Only the inbox's own copy of a PDF goes in a frame: the inbox serves it as application/pdf with nosniff,
   // so the browser can only show it as a PDF. A sandboxed frame cannot run the PDF viewer. A PDF elsewhere stays a link.
-  if (file.type === 'application/pdf' && file.id) body = h('iframe', { className: 'pdf', src: fileUrl(file), title: file.name });
+  const pdf = file.type === 'application/pdf' && !!file.id;
+  const toggle = pdf && folded && h('button', { type: 'button', className: 'link file-toggle', 'aria-label': `${open ? 'Close the PDF' : 'Show the PDF here'}: ${file.name}`, onClick: (e) => { setOpen(!open); e.currentTarget.focus(); } }, open ? 'Close the PDF' : 'Show the PDF here');
+  if (pdf) body = folded && !open ? null : h('iframe', { className: 'pdf', src: fileUrl(file), title: file.name });
   else if (textual && text != null) {
     if (file.type === 'text/markdown') body = h('div', { className: 'markdown' }, renderMarkdown(h, text));
     else if (file.type === 'text/csv') {
@@ -1724,17 +1728,18 @@ export function FileView({ file }) {
       body = h('pre', null, h('code', null, highlightCode(h, pretty, 'json') ?? pretty));
     } else body = h('pre', null, text);
   }
-  return h('div', { className: 'file' }, h('div', { className: 'file-head' }, download, h('span', { className: 'file-size' }, [file.type, sizeText(file.size)].filter(Boolean).join(' · '))), body);
+  return h('div', { className: 'file' }, h('div', { className: 'file-head' }, download, h('span', { className: 'file-size' }, [file.type, sizeText(file.size)].filter(Boolean).join(' · ')), toggle), body);
 }
 
-export function Attachments({ files, card }) {
+// Beside an HTML card a PDF starts closed, because the card can't send an answer of its own while another frame shows.
+export function Attachments({ files, card, foldPdfs = false }) {
   const drawn = useDrawnImages(card);
   // A picture an Image in the card's body draws shows there, and not a second time here.
   const images = files.filter((f) => isImage(f.type) && !drawn.has(fileKey(f)));
   const others = files.filter((f) => !isImage(f.type));
   return h('div', { className: 'attachments' },
     images.length > 0 && h('div', { className: 'gallery' }, images.map((f, i) => h(ImageFigure, { key: i, file: f }))),
-    others.map((f, i) => h(FileView, { key: f.id || f.url || i, file: f })));
+    others.map((f, i) => h(FileView, { key: f.id || f.url || i, file: f, folded: foldPdfs })));
 }
 
 // A caption is the description an agent wrote, which is `alt`, whatever its shape. With no description, the caption is
@@ -1862,44 +1867,61 @@ if (typeof window !== 'undefined') {
   }
 }
 /**
- * A gesture inside another frame, such as a PDF attachment, activates the page as well, and the page sees no event for a
- * click in a frame that already has the focus, nor for the focus moving from that frame to the card's. So while the focus
- * is in a frame that is not the card's, each sample of it counts as a gesture there, and the first sample after it left
- * counts too. A gesture in that frame comes before the focus leaves it, so it is never later than that sample.
+ * A card's own buttons answer only while no other frame, such as an open PDF, is on the page. A frame without a size does
+ * not count.
  */
-let otherFrameAt = -Infinity;
-let focusWasElsewhere = false;
-function sampleFocus(card) {
-  const el = document.activeElement;
-  const elsewhere = !!el && /^(IFRAME|FRAME|EMBED|OBJECT)$/.test(el.tagName) && el !== card && !el.classList.contains('html-card');
-  if (elsewhere || focusWasElsewhere) otherFrameAt = performance.now();
-  focusWasElsewhere = elsewhere;
+const FRAMES = ':is(iframe, frame, embed, object):not(.html-card)';
+const shownFrames = new Set();
+/** When a frame last left the page, or lost its size. Messages of a card wait for `ACTIVATION_MS` after it. */
+let frameLeftAt = -Infinity;
+const watchers = new Set();
+const hasSize = (el) => el.isConnected && el.offsetWidth > 0 && el.offsetHeight > 0;
+/** The frames in an element, and in each open shadow root there, which `onRoot` gets. */
+function framesIn(node, onRoot) {
+  const found = [];
+  for (const el of [node, ...node.querySelectorAll('*')]) {
+    if (el instanceof Element && el.matches(FRAMES)) found.push(el);
+    if (el.shadowRoot) { onRoot?.(el.shadowRoot); found.push(...framesIn(el.shadowRoot, onRoot)); }
+  }
+  return found;
 }
-const SAMPLE_MS = 100;
-/**
- * Sample the focus for one card's frame while the page is visible, and when the page window loses the focus. A hidden page
- * takes no gesture, so the timer pauses then, and a fresh sample on its return counts the focus wherever it is. The
- * returned function stops the timer and removes the listeners.
- */
-function sampleWhileShown(frameRef) {
-  let timer = null;
-  const sample = () => sampleFocus(frameRef.current);
-  const run = () => { if (timer === null && document.visibilityState !== 'hidden') { sample(); timer = setInterval(sample, SAMPLE_MS); } };
-  const pause = () => { if (timer !== null) { clearInterval(timer); timer = null; } };
-  const visibility = () => (document.visibilityState === 'hidden' ? pause() : run());
-  const blur = () => setTimeout(sample);
-  document.addEventListener('visibilitychange', visibility);
-  window.addEventListener('blur', blur, true);
-  run();
-  return () => { pause(); document.removeEventListener('visibilitychange', visibility); window.removeEventListener('blur', blur, true); };
+/** Watches a shadow root for frames, once this runs in a browser. */
+let watchRoot;
+function lookAtFrames() {
+  for (const el of framesIn(document, watchRoot)) if (hasSize(el)) shownFrames.add(el);
+  for (const el of shownFrames) if (!hasSize(el)) { shownFrames.delete(el); frameLeftAt = performance.now(); }
+  for (const tell of watchers) tell();
 }
+if (typeof window !== 'undefined' && typeof MutationObserver !== 'undefined') {
+  const sizes = new ResizeObserver(lookAtFrames);
+  const what = { childList: true, subtree: true };
+  // Runs right after the change.
+  const changes = new MutationObserver((all) => {
+    const inside = (lists, onRoot) => lists.flatMap((nodes) => [...nodes]).filter((n) => n instanceof Element).flatMap((n) => framesIn(n, onRoot));
+    const removed = inside(all.map((m) => m.removedNodes));
+    const added = inside(all.map((m) => m.addedNodes), watchRoot);
+    for (const el of removed) if (!el.isConnected) sizes.unobserve(el);
+    for (const el of added) if (el.isConnected) sizes.observe(el);
+    if (added.length || removed.length) lookAtFrames();
+  });
+  watchRoot = (root) => changes.observe(root, what);
+  watchRoot(document);
+  for (const el of framesIn(document, watchRoot)) sizes.observe(el);
+}
+/** What other frame the page shows now: `pdf`, `frame` for any other, or '' for none. */
+const otherFrame = () => ([...shownFrames].some((el) => el.matches('iframe.pdf')) ? 'pdf' : shownFrames.size ? 'frame' : '');
+const useOtherFrame = () => React.useSyncExternalStore(
+  React.useCallback((tell) => { watchers.add(tell); return () => watchers.delete(tell); }, []),
+  otherFrame,
+);
 /**
  * Why the page drops a message of this frame, or null when the message follows a gesture inside it: `not-active` when the
  * page holds no user activation, `no-focus` when the card's frame does not hold the focus, `page-activation` when the
- * page's own gesture may explain the activation, `other-frame` when a gesture in another frame may, and `taken-focus` when
- * the card's script took the focus. A message that
- * comes within the activation of such a gesture waits once, for what remains of it, and calls `onWait`. At the end of
- * that wait it goes only if no such gesture came meanwhile and the page is still active, so a wait never starts again. A
+ * page's own gesture may explain the activation, `other-frame` when another frame is on the page, or when the wait after
+ * one ends in a refusal, and `taken-focus` when the card's script took the focus. While another frame is on the page, a
+ * message is dropped at once. One that comes within `ACTIVATION_MS` of a gesture of the page, or of the moment a frame
+ * left, waits once, for what remains of that time, and calls `onWait`. At the end of that wait it goes only if no such
+ * gesture came meanwhile, no other frame came or went and the page is still active, so a wait never starts again. A
  * refusal at the end of a wait reads `refused-after-wait`, then its cause.
  */
 export function frameGesture(frame, cardId, onWait) {
@@ -1907,18 +1929,19 @@ export function frameGesture(frame, cardId, onWait) {
   if (document.activeElement !== frame) return Promise.resolve('no-focus');
   const taken = focusTaken(cardId);
   if (taken.held) return Promise.resolve('taken-focus');
-  sampleFocus(frame);
+  lookAtFrames();
+  if (shownFrames.size) return Promise.resolve('other-frame');
   const page = pageGestureAt;
-  const other = otherFrameAt;
+  const other = frameLeftAt;
   const why = () => (taken.at > Math.max(page, other) ? 'taken-focus' : other > page ? 'other-frame' : 'page-activation');
   const wait = Math.max(page, other, taken.at) + ACTIVATION_MS - performance.now();
   if (wait <= 0) return Promise.resolve(null);
   onWait?.();
   // A wait that ends in a refusal says so first, so the console tells a refused click from one the page never waited on.
   return new Promise((resolve) => setTimeout(() => {
-    sampleFocus(frame);
+    lookAtFrames();
     if (pageGestureAt > page) return resolve('refused-after-wait, page-activation');
-    if (otherFrameAt > other) return resolve('refused-after-wait, other-frame');
+    if (shownFrames.size || frameLeftAt > other) return resolve('refused-after-wait, other-frame');
     if (!navigator.userActivation?.isActive) return resolve(`refused-after-wait, ${why()}`);
     if (!frame.isConnected || focusTaken(cardId).held || focusTaken(cardId).at > taken.at) return resolve('refused-after-wait, taken-focus');
     resolve(null);
@@ -1976,12 +1999,16 @@ export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, onForward
   React.useEffect(() => { let live = true; if (!font) loadFrameFont().then((f) => live && setFont(f)); return () => { live = false; }; }, []);
   const fontStyle = React.useMemo(() => font && frameFontStyle(font, card.html), [font, card.html]);
   const [checking, setChecking] = React.useState(0);
+  // Whether the page refused the last message of the card, and `pdf` or `frame` when another frame was on the page then.
   const [refused, setRefused] = React.useState(false);
+  const other = useOtherFrame();
+  // A line about another frame goes when that frame does.
+  React.useEffect(() => setRefused((r) => (typeof r === 'string' && r !== other ? false : r)), [other]);
   // How many times the page took the focus back from the card since the person last moved on. Each time draws its line anew,
   // so a screen reader says it again.
   const [moved, setMoved] = React.useState(0);
   const place = React.useRef(null);
-  const { halted, often, onApprove, away, returning, showAgain } = useFrameFocus({ frameRef: ref, card, drawn: fontStyle !== null && (always || once === card.id), lastGesture: () => pageGestureAt, activationMs: ACTIVATION_MS, placeRef: place, onReturn: () => setRefused(true), onMoved: (back) => setMoved((n) => (back ? n + 1 : 0)) });
+  const { halted, often, onApprove, away, returning, showAgain } = useFrameFocus({ frameRef: ref, card, drawn: fontStyle !== null && (always || once === card.id), lastGesture: () => Math.max(pageGestureAt, frameLeftAt), otherFrame: other, activationMs: ACTIVATION_MS, placeRef: place, onReturn: () => setRefused(true), onMoved: (back) => setMoved((n) => (back ? n + 1 : 0)) });
   // The form as the card last reported it, for a frame the page put away and for the one that follows it.
   const form = React.useRef(null);
   const formAtLoad = React.useRef(undefined);
@@ -1996,8 +2023,6 @@ export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, onForward
   React.useEffect(() => setAlways(allowed), [allowed]);
   React.useEffect(() => {
     let live = true;
-    // Where the focus is, sampled while the card shows, so a gesture in another frame never passes for one in this card.
-    const stopSampling = sampleWhileShown(ref);
     // An answer or a session link acts for the person, so it needs a gesture inside the card. Each message the page drops
     // gets one line in the console.
     const gestured = (kind) => {
@@ -2006,7 +2031,7 @@ export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, onForward
         if (waited && live) setChecking((n) => n - 1);
         if (why && live) console.warn(`your-attention: ignored ${kind} from the frame of card ${card.id} (${why}): no user activation inside the card`);
         // The person may have clicked the card's own button, so the page says how to answer instead.
-        if (live) setRefused(!!why);
+        if (live) setRefused(why ? otherFrame() || true : false);
         return !why && live;
       });
     };
@@ -2042,7 +2067,7 @@ export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, onForward
     };
     window.addEventListener('message', listen);
     // A held message of this version is dropped, so its waiting line goes with it.
-    return () => { live = false; stopSampling(); setChecking(0); setRefused(false); setMoved(0); window.removeEventListener('message', listen); };
+    return () => { live = false; setChecking(0); setRefused(false); setMoved(0); window.removeEventListener('message', listen); };
   }, [card.id, card.version]);
   const allow = (on) => { setAlways(on); setAllowHtml(on); };
   // Send answer takes what the frame's form holds, or what it last held when the page put the frame away or stopped it, or
@@ -2059,7 +2084,10 @@ export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, onForward
   const footer = h('div', { className: 'html-answer' },
     beforeComment,
     checking > 0 && h('p', { className: 'muted html-checking', role: 'status' }, 'Checking that this came from you, so an agent cannot answer as you. This takes a few seconds.'),
-    refused && !checking && h('p', { className: 'muted html-refused', role: 'status' }, 'The page could not confirm that this came from you. Press the button in the card again, or use Send answer below.'),
+    refused && !checking && (refused === 'pdf' || other !== 'pdf') && h('p', { className: 'muted html-refused', role: 'status' }, refused === 'pdf' ? 'The card did not send anything, because a PDF is open. Close the PDF and press the button in the card again, or use Send answer below.'
+      : refused === 'frame' ? 'The card did not send anything, because this page shows another frame, perhaps from a browser extension. Use Send answer below.'
+      : 'The page could not confirm that this came from you. Press the button in the card again, or use Send answer below.'),
+    other === 'pdf' && refused !== 'pdf' && !checking && h('p', { className: 'muted html-pdf-open', role: 'status' }, 'The card can\'t send an answer while a PDF is open. Close the PDF, or use Send answer below.'),
     moved > 0 && !halted && !away && h('p', { key: `moved-${moved}`, className: 'muted html-moved', role: 'status' }, 'The keyboard is back on the page, not in the card. Press Tab to go into the card, or use Send answer below.'),
     h('label', null, 'Comment', h('textarea', { rows: 3, value: comment, placeholder: 'Anything to add?', onChange: (e) => { setComment(e.target.value); store.set(draftKey, e.target.value); draftsChanged(); } })),
     h('div', { className: 'html-answer-actions' },
