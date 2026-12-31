@@ -27,7 +27,7 @@ const typed = (): string[] => {
   try { return fs.readFileSync(path.join(dir, 'herdr.log'), 'utf8').split('\n').filter((l) => l.startsWith('agent prompt ')); } catch { return []; }
 };
 const card = (id: string) => h.postAsAgent({ id, agent: 'claude:8d93', title: 'Push it?', origin: { harness: 'claude', session: '8d93', host: HOST, name: 'fix-login' }, approvals: [{ pane: APPROVAL.pane, text: TEXT }] });
-const answerOf = async (id: string) => ((await (await h.owner('GET', `/v1/cards/${id}`)).json()) as { answer?: { approvalResults?: ({ sentAt?: number; error?: string; reason?: string } | null)[] } }).answer;
+const answerOf = async (id: string) => ((await (await h.owner('GET', `/v1/cards/${id}`)).json()) as { answer?: { approvalResults?: ({ sentAt?: number; digest?: string; typedDigest?: string; error?: string; reason?: string } | null)[] } }).answer;
 const sealedFor = (id: string) => signApproval({ ...APPROVAL, card: id, version: 1, text: TEXT }, { carrierKey: r.keys.publicKey, passkey: r.passkey }, { sign: signWith(r.auth), now: () => Date.now() });
 
 before(async () => {
@@ -80,11 +80,13 @@ describe('a carrier and your own inbox', { skip: WINDOWS ? 'the stand-in herdr i
   });
 
   it('types the signed sentence through the carrier, and the answer says it was sent', async () => {
-    const res = await h.owner('POST', '/v1/cards/c1/answer', { values: { approval_0: true }, version: 1, sealed: { 0: { spawner: 'car-1', sealed: await sealedFor('c1') } } });
+    const res = await h.owner('POST', '/v1/cards/c1/answer', { values: { approval_0: true }, version: 1, sealed: { 0: { spawner: 'car-1', ...await sealedFor('c1') } } });
     assert.equal(res.status, 200, await res.clone().text());
     assert.ok(!(await res.text()).includes(TEXT.slice(0, 12)), 'the answer holds neither the sentence nor the sealed bytes');
     const sent = await until(async () => { const a = await answerOf('c1'); return a?.approvalResults?.[0]?.sentAt ? a : undefined; }, 15_000, () => `the carrier's report; its log: ${log}`);
     assert.ok(sent.approvalResults?.[0]?.sentAt);
+    assert.match(String(sent.approvalResults[0].digest), /^[\w-]{43}$/);
+    assert.equal(sent.approvalResults[0].typedDigest, sent.approvalResults[0].digest, 'the carrier process reports the digest of what the page signed');
     assert.deepEqual(typed(), [`agent prompt ${APPROVAL.pane} ${TEXT}`]);
   });
 });

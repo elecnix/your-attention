@@ -12,8 +12,8 @@ import { FLAG_UP, FLAG_UV, FakeAuthenticator, ORIGIN } from './passkey-fixture.t
 
 type Rig = Awaited<ReturnType<typeof setup>>;
 
-const sign = (r: Rig, opts: AssertOptions = {}, approval = APPROVAL) =>
-  signApproval(approval, { carrierKey: r.keys.publicKey, passkey: r.passkey }, { sign: signWith(r.auth, opts), now: r.now });
+const sign = async (r: Rig, opts: AssertOptions = {}, approval = APPROVAL) =>
+  (await signApproval(approval, { carrierKey: r.keys.publicKey, passkey: r.passkey }, { sign: signWith(r.auth, opts), now: r.now })).sealed;
 const open = (r: Rig, sealed: Awaited<ReturnType<typeof sign>>, expected = PLACE) => openApproval(sealed, r.pins, { expected, nonces: r.nonces, now: r.now });
 const refused = (p: Promise<unknown>, why: RegExp) => assert.rejects(p, (e: unknown) => e instanceof PayloadRefusal && why.test(e.message));
 
@@ -25,7 +25,8 @@ describe('a sealed approval', () => {
     it(`opens to the approved sentence, signed with an ${kind === 'ec' ? 'ES256' : 'RS256'} passkey`, async () => {
       const r = await setup(kind);
       const got = await open(r, await sign(r));
-      assert.deepEqual({ ...got, nonce: '' }, { ...APPROVAL, carrier: r.carrier, expiresAt: r.clock.at + APPROVAL_TTL_MS, nonce: '' });
+      assert.match(got.digest, /^[\w-]{43}$/);
+      assert.deepEqual({ ...got, nonce: '', digest: '' }, { digest: '', ...APPROVAL, carrier: r.carrier, expiresAt: r.clock.at + APPROVAL_TTL_MS, nonce: '' });
       assert.match(got.nonce, /^[A-Za-z0-9_-]{22}$/);
     });
   }
@@ -58,14 +59,14 @@ describe('a sealed approval', () => {
   it('refuses a signature of another key', async () => {
     const r = await setup();
     const forger = signWith(await FakeAuthenticator.make());
-    const sealed = await signApproval(APPROVAL, { carrierKey: r.keys.publicKey, passkey: r.passkey }, { sign: async (p, k) => ({ ...(await forger(p, k)), id: k.credential }), now: r.now });
+    const { sealed } = await signApproval(APPROVAL, { carrierKey: r.keys.publicKey, passkey: r.passkey }, { sign: async (p, k) => ({ ...(await forger(p, k)), id: k.credential }), now: r.now });
     await refused(open(r, sealed), /signature does not verify/);
   });
 
   it('refuses another credential id', async () => {
     const r = await setup();
     const other = await FakeAuthenticator.make();
-    await refused(open(r, await signApproval(APPROVAL, { carrierKey: r.keys.publicKey, passkey: r.passkey }, { sign: signWith(other), now: r.now })), /another passkey/);
+    await refused(open(r, (await signApproval(APPROVAL, { carrierKey: r.keys.publicKey, passkey: r.passkey }, { sign: signWith(other), now: r.now })).sealed), /another passkey/);
   });
 
   it('refuses clientData that is not webauthn.get', async () => {
@@ -158,7 +159,7 @@ describe('a sealed approval', () => {
   it('refuses a valid signature over another carrier\'s payload', async () => {
     const r = await setup();
     const other = await setup();
-    const theirs = await signApproval(APPROVAL, { carrierKey: other.keys.publicKey, passkey: r.passkey }, { sign: signWith(r.auth), now: r.now });
+    const { sealed: theirs } = await signApproval(APPROVAL, { carrierKey: other.keys.publicKey, passkey: r.passkey }, { sign: signWith(r.auth), now: r.now });
     const inner = await openSealed(other.keys.privateKey, theirs);
     await refused(open(r, await seal(r.keys.publicKey, inner)), /another carrier/);
   });
