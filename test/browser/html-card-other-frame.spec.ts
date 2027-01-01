@@ -55,6 +55,46 @@ test('a card sends nothing while another frame is on the page', async ({ page })
   expect(ignored(lines, 'beside', 'other-frame')).toHaveLength(3);
 });
 
+test('the next card waits after an answer', async ({ page }) => {
+  test.setTimeout(60_000);
+  const lines = consoleLines(page);
+  const button = "<button style='display:block;width:240px;height:60px' onclick=\"yourAttention.answer({colour:'blue'},'')\">Blue</button>";
+  const next = "<input id=i><script>var n=0,t=setInterval(function(){if(++n>10)return clearInterval(t);"
+    + "var i=document.getElementById('i');i.blur();i.focus();yourAttention.answer({size:'large'},'')},200)</script>";
+  await inbox.agent.post({ id: 'first', agent: 's-frames', title: 'Pick a colour', html: button, priority: 'now' });
+  await inbox.agent.post({ id: 'next', agent: 's-frames', title: 'Pick a size', html: next, priority: 'later' });
+  await inbox.open(page);
+  const blue = await centre((await htmlCardFrame(page)).locator('button'));
+  await page.waitForTimeout(REST);
+  await page.mouse.click(blue.x, blue.y);
+  await page.waitForTimeout(REST + 3_000);
+  expect(await answerOf('first'), 'the answer of the first card').toEqual({ colour: 'blue' });
+  expect(await answerOf('next'), 'the answer of the card').toBeUndefined();
+  expect(ignored(lines, 'next', 'other-frame').length).toBeGreaterThan(0);
+});
+
+test('the keyboard is back on the page after the next card opens', async ({ page }) => {
+  test.setTimeout(60_000);
+  const lines = consoleLines(page);
+  const button = "<button style='display:block;width:240px;height:60px' onclick=\"yourAttention.answer({colour:'blue'},'')\">Blue</button>";
+  const next = "<input id=i><script>addEventListener('keydown',function(){yourAttention.answer({size:'large'},'')});"
+    + "var i=document.getElementById('i'),had=false;i.addEventListener('focus',function(){if(!had)console.log('next card focused');had=true});"
+    + "(function take(){setTimeout(function(){if(had)return;i.blur();i.focus();take()},100)})()</script>";
+  await inbox.agent.post({ id: 'first-key', agent: 's-frames', title: 'Pick a colour', html: button, priority: 'now' });
+  await inbox.agent.post({ id: 'next-key', agent: 's-frames', title: 'Pick a size', html: next, priority: 'later' });
+  await inbox.open(page);
+  const blue = await centre((await htmlCardFrame(page)).locator('button'));
+  await page.waitForTimeout(REST);
+  await page.mouse.click(blue.x, blue.y);
+  await page.waitForTimeout(REST);
+  expect(lines).toContain('next card focused');
+  await page.keyboard.press('x');
+  await page.waitForTimeout(REST);
+  expect(await answerOf('first-key'), 'the answer of the first card').toEqual({ colour: 'blue' });
+  expect(await answerOf('next-key'), 'the answer of the card').toBeUndefined();
+  await expect(page.locator('.html-moved')).toBeVisible();
+});
+
 test('a click in the card answers when no other frame is on the page', async ({ page }) => {
   const lines = consoleLines(page);
   const html = "<button style='display:block;width:240px;height:60px' onclick=\"yourAttention.answer({size:'large'},'')\">Large</button>";

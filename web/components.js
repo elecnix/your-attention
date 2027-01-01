@@ -1872,7 +1872,10 @@ if (typeof window !== 'undefined') {
  */
 const FRAMES = ':is(iframe, frame, embed, object):not(.html-card)';
 const shownFrames = new Set();
-/** When a frame last left the page, or lost its size. Messages of a card wait for `ACTIVATION_MS` after it. */
+/**
+ * When a frame last left the page, an HTML card's own included, or lost its size. Messages of a card wait for
+ * `ACTIVATION_MS` after it.
+ */
 let frameLeftAt = -Infinity;
 const watchers = new Set();
 const hasSize = (el) => el.isConnected && el.offsetWidth > 0 && el.offsetHeight > 0;
@@ -1983,6 +1986,11 @@ export function Approvals({ card, answer, picks, edits, onToggle, onEdit }) {
 // A card with the agent's own HTML. It shows only when the owner allows HTML cards, or asks to see this one.
 export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, onForward, onHandOver, onOpenError, answerStays, beforeComment = null, onBegin, remarks = {} }) {
   const ref = React.useRef(null);
+  // The end of this card counts like the end of another frame. The page's window takes the focus that the card had.
+  React.useLayoutEffect(() => () => {
+    frameLeftAt = performance.now();
+    if (ref.current && document.activeElement === ref.current && document.hasFocus()) queueMicrotask(() => window.focus());
+  }, [card.id]);
   // Each copy of the card's HTML reports its selection with a nonce of its own, so a message the last copy sent is ignored.
   const nonce = React.useMemo(newNonce, [card.html]);
   // The comment draft belongs to the card, not its version, so a revision keeps what the person typed.
