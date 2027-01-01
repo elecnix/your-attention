@@ -1340,7 +1340,7 @@ export function App() {
       // The agent's recommendation, drawn by the page on every kind of card, so it reads as the conclusion and never gets lost.
       // When it names one of the options, it sits inside that option instead, so the card says it once.
       current.recommendation && !recommendedOptions(current).inside && h('div', { className: 'recommendation' }, h('strong', { className: 'label' }, 'Recommendation'), recommendationText(current.recommendation)),
-      current.attachments && h(Attachments, { files: current.attachments, card: current.id }),
+      current.attachments && h(Attachments, { files: current.attachments, card: current.id, foldPdfs: current.html !== undefined }),
       // The remarks on the card's text, each under the words it quotes, so the person sees what the answer will carry before
       // the form that sends it. The icon they add one with is drawn over the selection itself.
       h(Anchors, { key: `anchors:${current.id}`, card: current, boxRef: cardBoxRef, ...remarks }),

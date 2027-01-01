@@ -3,6 +3,12 @@ import type { Locator, Page } from '@playwright/test';
 
 export const REFUSED = 'The page could not confirm that this came from you. Press the button in the card again, or use Send answer below.';
 
+/** What the page says of a card that sent something while a PDF was open. */
+export const PDF_OPEN = 'The card did not send anything, because a PDF is open. Close the PDF and press the button in the card again, or use Send answer below.';
+
+/** Open or close the PDF of the card. It starts closed beside an HTML card. */
+export const togglePdf = (page: Page) => page.locator('.file-toggle').click();
+
 /** The page's console lines, as they arrive. */
 export function consoleLines(page: Page): string[] {
   const lines: string[] = [];
