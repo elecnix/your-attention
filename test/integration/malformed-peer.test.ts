@@ -5,7 +5,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import net from 'node:net';
 import { after, before, describe, it } from 'node:test';
 import { WebSocket, WebSocketServer } from 'ws';
-import { relayClient } from '../../src/node/links.ts';
+import { relayClient, relayServer } from '../../src/node/links.ts';
 import { CLI_ARGS, serveForTest, start, startDeadline, until, type CliServer, type Harness } from './harness.ts';
 
 const KEY = 'relay-test-key';
@@ -104,6 +104,59 @@ describe('a relay that gets a request it cannot read', () => {
     inbox.ws.terminate();
   }));
 
+  // The order that loses the answer, forced: this caller reads nothing until it has sent its whole body, and 32 MB or
+  // more of that body are behind the refusal, more than the sockets between the two ends hold.
+  for (const framing of ['unstated', 'stated'] as const) {
+    it(`gets its 413 to a caller of an ${framing} length that reads only after it sent the whole body`, { timeout: 60_000 }, withRelay(async () => {
+      const inbox = await register('victim');
+      const parts = [65, 32].map((mb) => Buffer.alloc(mb * 1024 * 1024));
+      const chunked = framing === 'unstated';
+      const header = chunked ? 'Transfer-Encoding: chunked' : `Content-Length: ${parts.reduce((n, p) => n + p.length, 0)}`;
+      const s = net.connect(Number(new URL(relay.url).port), '127.0.0.1');
+      s.pause();
+      let failed = 'none';
+      s.on('error', (e: NodeJS.ErrnoException) => { failed = e.code ?? e.message; });
+      s.write(`POST /i/victim/ HTTP/1.1\r\nHost: x\r\n${header}\r\n\r\n`);
+      for (const part of parts) {
+        if (chunked) s.write(`${part.length.toString(16)}\r\n`);
+        s.write(part);
+        if (chunked) s.write('\r\n');
+      }
+      await new Promise((r) => { s.write(chunked ? '0\r\n\r\n' : '', r); });
+      let got = '';
+      s.on('data', (d) => { got += String(d); s.destroy(); });
+      const closed = new Promise((r) => { s.on('close', r); });
+      s.resume();
+      if (!s.closed) await closed;
+      assert.match(got, /^HTTP\/1\.1 413 /, `the caller read its answer; its socket error was ${failed}`);
+      assert.equal(inbox.ws.readyState, WebSocket.OPEN);
+      await serving();
+      inbox.ws.terminate();
+    }));
+  }
+
+  it('closes on a caller that goes on sending long after its 413', { timeout: 60_000 }, withRelay(async () => {
+    const inbox = await register('victim');
+    const s = net.connect(Number(new URL(relay.url).port), '127.0.0.1');
+    s.on('data', () => {});
+    s.on('error', () => {});
+    let open = true;
+    const closed = new Promise<void>((r) => { s.on('close', () => { open = false; r(); }); });
+    s.write('POST /i/victim/ HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n');
+    const megabyte = Buffer.concat([Buffer.from('100000\r\n'), Buffer.alloc(1024 * 1024), Buffer.from('\r\n')]);
+    let sent = 0;
+    // The limit, the same again that the relay reads and drops, and room for what the sockets hold.
+    while (open && sent < 192) {
+      if (await new Promise((r) => { s.write(megabyte, r); })) break;
+      sent++;
+    }
+    s.destroy();
+    await closed;
+    assert.ok(sent < 192, `the relay still took the body after ${sent} MB`);
+    await serving();
+    inbox.ws.terminate();
+  }));
+
   it('takes a frame about a request only from the inbox the request went to', { timeout: 15_000 }, withRelay(async () => {
     const [inbox, other] = [await register('victim'), await register('other')];
     const caller = fetch(`${relay.url}/i/victim/`).then((r) => r.text());
@@ -167,6 +220,22 @@ describe('a relay that gets a request it cannot read', () => {
     assert.ok(got.includes(PROTOCOL_ERROR), String(got));
     await serving();
   }));
+});
+
+describe('a relay whose refused caller stops sending', () => {
+  it('closes the connection once it has waited long enough', { timeout: 15_000 }, async () => {
+    const relay = await relayServer({ port: 0, host: '127.0.0.1', key: KEY, drainMs: 200 });
+    const inbox = new WebSocket(`${relay.url.replace('http', 'ws')}/connect?inbox=victim`, { headers: { 'x-relay-key': KEY } });
+    try {
+      await new Promise((r) => { inbox.on('open', r); });
+      // A stated length over the limit, and not one byte of it: the answer comes, and then the relay ends the wait.
+      const got = await raw(relay.url, 'POST /i/victim/ HTTP/1.1\r\nHost: x\r\nContent-Length: 422576128\r\n\r\n');
+      assert.match(String(got), /^HTTP\/1\.1 413 [\s\S]*at most \d+ bytes/);
+    } finally {
+      inbox.terminate();
+      await relay.close();
+    }
+  });
 });
 
 describe('a bridge that gets a request it cannot read', () => {
