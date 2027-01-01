@@ -159,6 +159,10 @@ const BAD_FRAME = 1008;
  * 100 MiB, so this leaves room for the frame's other fields. The inbox itself takes 16 MB. */
 const MAX_RELAY_BODY = 64 * 1024 * 1024;
 
+/** How long the relay keeps reading a body it refused, before it closes. A caller has this long to send what is left,
+ * which for 64 MiB takes about 18 Mbit/s. */
+const DRAIN_MS = 30_000;
+
 const isHeaders = (h: unknown): boolean => !!h && typeof h === 'object' && !Array.isArray(h) && Object.values(h).every((v) => typeof v === 'string');
 
 /** One frame the other end sent, or nothing when the text is not one, with every field of its kind checked. */
@@ -173,7 +177,7 @@ function readFrame(text: string): Frame | undefined {
   return fits ? f as Frame : undefined;
 }
 
-export async function relayServer(opts: { port: number; host?: string; key: string }): Promise<Running> {
+export async function relayServer(opts: { port: number; host?: string; key: string; drainMs?: number }): Promise<Running> {
   const inboxes = new Map<string, WebSocket>();
   // Each request waits on the socket it went to, so only that socket answers it, and its close ends it.
   const waiting = new Map<string, { res: http.ServerResponse; ws: WebSocket }>();
@@ -182,9 +186,27 @@ export async function relayServer(opts: { port: number; host?: string; key: stri
     ws.send(JSON.stringify(frame));
     return true;
   };
-  const refuse = (res: http.ServerResponse, status: 413 | 502, error: string): void => {
+  const refuse = (res: http.ServerResponse, error: string): void => {
     // The reason is given, since a head Node refused may have left its own on the response.
-    res.writeHead(status, status === 413 ? 'Payload Too Large' : 'Bad Gateway', { 'content-type': 'application/json', ...(status === 413 ? { connection: 'close' } : {}) }).end(JSON.stringify({ error }));
+    res.writeHead(502, 'Bad Gateway', { 'content-type': 'application/json' }).end(JSON.stringify({ error }));
+  };
+  /** Answer 413 while the caller still sends its body. A socket that closes with bytes unread, or gets more afterwards,
+   * resets the connection, and the caller can lose the answer. So the answer goes first, the rest of the body is read
+   * and dropped, and only then does the connection close. A body of up to twice the limit is read to its end within
+   * `DRAIN_MS`. A caller that sends more, or slower, is cut off. Nothing caps how many callers are read at once. */
+  const refuseBody = (req: http.IncomingMessage, res: http.ServerResponse): void => {
+    const answer = JSON.stringify({ error: `the relay takes a body of at most ${MAX_RELAY_BODY} bytes` });
+    // The stated length completes the answer for the caller before the response ends, which is what closes.
+    res.writeHead(413, 'Payload Too Large', { 'content-type': 'application/json', 'content-length': Buffer.byteLength(answer), connection: 'close' });
+    res.write(answer);
+    // A stated length over the limit is refused before any of it is read, and an unstated one after a limit's worth.
+    let left = Number(req.headers['content-length'] ?? 0) > MAX_RELAY_BODY ? 2 * MAX_RELAY_BODY : MAX_RELAY_BODY;
+    const close = (): void => { res.end(); };
+    const late = setTimeout(close, opts.drainMs ?? DRAIN_MS);
+    res.on('close', () => clearTimeout(late));
+    req.on('end', close);
+    // `readBody` stopped listening for `readable`, and the request flows again only once Node has taken that in.
+    setImmediate(() => req.on('data', (c: Buffer) => { if ((left -= c.length) < 0) close(); }).resume());
   };
   /** End the requests that wait on a socket which will answer no more. */
   const leave = (ws: WebSocket): void => {
@@ -192,7 +214,7 @@ export async function relayServer(opts: { port: number; host?: string; key: stri
       if (w.ws !== ws) continue;
       waiting.delete(id);
       if (w.res.headersSent) w.res.end();
-      else refuse(w.res, 502, 'the inbox left the relay');
+      else refuse(w.res, 'the inbox left the relay');
     }
   };
   let next = 0;
@@ -214,11 +236,11 @@ export async function relayServer(opts: { port: number; host?: string; key: stri
     if (!waiting.has(id)) return;
     if (body === 'too-large') {
       waiting.delete(id);
-      return refuse(res, 413, `the relay takes a body of at most ${MAX_RELAY_BODY} bytes`);
+      return refuseBody(req, res);
     }
     if (!sendTo(ws, { t: 'req', id, method: req.method ?? 'GET', path: m[2] || '/', headers: forwardHeaders(req.headers), body: body?.toString('base64') })) {
       waiting.delete(id);
-      refuse(res, 502, 'the inbox left the relay');
+      refuse(res, 'the inbox left the relay');
     }
   });
   const wss = new WebSocketServer({ noServer: true });
@@ -252,7 +274,7 @@ export async function relayServer(opts: { port: number; host?: string; key: stri
         } else if (f.t === 'end') {
           waiting.delete(f.id);
           if (w.res.headersSent) w.res.end();
-          else refuse(w.res, 502, 'the inbox did not answer');
+          else refuse(w.res, 'the inbox did not answer');
         }
       });
       ws.on('close', () => {
